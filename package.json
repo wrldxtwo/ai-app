@@ -1,0 +1,66 @@
+{
+  "name": "homebase",
+  "productName": "Homebase",
+  "version": "1.5.0",
+  "description": "Opens with your computer: tasks, videos, and a main agent that runs background helpers.",
+  "author": "Anthony",
+  "private": true,
+  "type": "module",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.js",
+    "check": "tsc -p jsconfig.json",
+    "dist": "electron-builder --win dir --x64 --publish never && makensis -V2 -DVERSION=$npm_package_version build/installer.nsi",
+    "dist:small": "electron-builder --win dir --x64 --publish never && makensis -V2 -DSMALL -DVERSION=$npm_package_version -DELECTRON=$(node -p \"require('electron/package.json').version\") -DSUM=$(curl -sL https://github.com/electron/electron/releases/download/v$(node -p \"require('electron/package.json').version\")/SHASUMS256.txt | grep win32-x64.zip | grep '\\*electron-v' | cut -c1-64) build/installer.nsi"
+  },
+  "build": {
+    "appId": "app.homebase.desktop",
+    "files": [
+      "main.js",
+      "preload.cjs",
+      "lib/**",
+      "ui/**",
+      "build/icon.png",
+      "package.json",
+      "!**/*.{map,ts,mts,cts,md,markdown}",
+      "!node_modules/@anthropic-ai/sdk/src/**",
+      "!**/{test,tests,docs,example,examples}/**"
+    ],
+    "win": {
+      "target": "dir",
+      "icon": "build/icon.png"
+    },
+    "extraResources": [
+      {
+        "from": "videos",
+        "to": "videos",
+        "filter": [
+          "*.mp4"
+        ]
+      }
+    ],
+    "electronLanguages": [
+      "en-US",
+      "es",
+      "es-419"
+    ],
+    "compression": "normal"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
+    "ical.js": "^2.2.1",
+    "imapflow": "^2.15.2",
+    "mailparser": "^3.15.14",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@fontsource-variable/saira": "^6.0.0",
+    "@types/node": "^26.6.12",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "lucide-static": "^1.96.0",
+    "playwright-core": "^1.66.1",
+    "typescript": "^7.1.2"
+  }
+}

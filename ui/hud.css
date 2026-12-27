@@ -1,0 +1,63 @@
+html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none; }
+body { perspective: 170vmin; }
+/* The ring is a stack of layers at different depths. It leans toward the mouse and drifts a little. */
+#hud { position: fixed; inset: 0; transform-style: preserve-3d; }
+#hud.ring { transform: scale(.9) rotateX(var(--rx, 5deg)) rotateY(var(--ry, 13deg)); transition: transform .35s ease-out; animation: drift 9s ease-in-out infinite alternate; }
+@keyframes drift { from { translate: 0 -.5vmin; } to { translate: 0 .5vmin; } }
+#hud > svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; transform: translateZ(var(--z, 0)); }
+#hud .seg, #hud .core, #hud .shrink { pointer-events: auto; }
+.ring .back { --z: -13vmin; }
+.ring .spin { --z: -7vmin; }
+.ring .spin.back { --z: 5vmin; }
+.ring .front { --z: 5vmin; }
+text { font-family: var(--display); fill: var(--text); text-anchor: middle; paint-order: stroke; stroke: color-mix(in srgb, var(--bg) 60%, transparent); stroke-width: 3px; stroke-linejoin: round; }
+.spin { will-change: transform; animation: spin 60s linear infinite; pointer-events: none; }
+.spin.back { animation: spin 24s linear infinite reverse; }
+.busy .spin.back { animation-duration: 5s; }
+@keyframes spin { from { transform: translateZ(var(--z, 0)) rotate(0); } to { transform: translateZ(var(--z, 0)) rotate(360deg); } }
+
+.disc { fill: url(#pool); }
+.tint { fill: color-mix(in srgb, var(--panel) var(--solid), transparent); }
+.scene { display: none; }
+.tokyo .scene { display: inline; opacity: var(--solid); }
+.tokyo .tint { fill: var(--panel); fill-opacity: .38; }
+.tokyo .seg .shape { stroke: #fff; stroke-opacity: .42; }
+.sheen { fill: url(#sheen); pointer-events: none; }
+.lit { fill: none; stroke: #fff; stroke-width: 1.6; stroke-linecap: round; opacity: .75; pointer-events: none; }
+.rim { fill: none; stroke: var(--accent); stroke-width: 2; }
+.rim.soft { stroke: var(--glow); stroke-width: 9; opacity: .28; }
+.tick { stroke: var(--accent); stroke-width: 1.5; opacity: .5; }
+.arc { fill: none; stroke: var(--accent); stroke-width: 3; }
+.arc.warm { stroke: var(--second); }
+.arc.thin { stroke-width: 1.5; opacity: .6; }
+
+.seg { cursor: pointer; outline: none; }
+.seg .shape { fill: url(#seg); stroke: var(--accent); stroke-opacity: .6; stroke-width: 1.3; transition: fill-opacity .15s, stroke-opacity .15s; }
+.seg .icon { color: var(--accent); }
+.seg text { font-size: 14px; font-weight: 500; }
+.seg:hover .shape, .seg:focus-visible .shape { fill: url(#hot); stroke-opacity: 1; stroke-width: 2; }
+.seg:hover .icon, .seg:focus-visible .icon, .seg.open .icon { color: var(--text); }
+.seg.open .shape { fill: url(#hot); stroke-opacity: .9; }
+.seg .value { font-size: 12px; font-weight: 400; fill: var(--muted); }
+.seg.running .value { fill: var(--accent); }
+.seg.running .shape { animation: work 1.7s ease-in-out infinite; }
+.seg.trouble .value { fill: var(--warn); }
+@keyframes work { 50% { stroke-opacity: 1; stroke-width: 3; } }
+
+.core { cursor: pointer; outline: none; }
+.core .ball { fill: url(#ball); }
+.shine { fill: url(#shine); pointer-events: none; }
+.core:hover .halo, .core:focus-visible .halo { opacity: .75; }
+.core .halo { fill: none; stroke: var(--glow); stroke-width: 12; opacity: .4; transition: opacity .15s; }
+.core .time { font-size: 33px; font-weight: 300; font-variant-numeric: tabular-nums; }
+.core .word { font-size: 14px; font-weight: 500; }
+.core .state { font-size: 12.5px; fill: var(--muted); }
+.shrink { cursor: pointer; outline: none; color: var(--muted); }
+.shrink circle { fill: color-mix(in srgb, var(--panel) 85%, transparent); stroke: var(--accent); stroke-opacity: .5; }
+.shrink:hover, .shrink:focus-visible { color: var(--text); }
+.shrink:hover circle, .shrink:focus-visible circle { stroke-opacity: 1; }
+.orb .time { font-size: 112px; font-weight: 500; stroke-width: 12px; }
+.orb .rim { stroke-width: 9; }
+.orb .arc { stroke-width: 16; }
+.orb .rim.soft { stroke-width: 34; }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

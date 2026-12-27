@@ -1,0 +1,1 @@
+{ "compilerOptions": { "checkJs": true, "noEmit": true, "module": "nodenext", "target": "es2023", "strict": false, "skipLibCheck": true }, "include": ["main.js", "lib/*.js"] }

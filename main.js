@@ -1,0 +1,636 @@
+import { app, BrowserWindow, WebContentsView, Menu, Notification, Tray, dialog, ipcMain, nativeImage, nativeTheme, protocol, safeStorage, screen, shell } from "electron";
+import Anthropic from "@anthropic-ai/sdk";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Store } from "./lib/store.js";
+import { AGENTS, Hub, MODELS } from "./lib/hub.js";
+import { VideoLibrary } from "./lib/media.js";
+import { SpanishBot, generateWords } from "./lib/spanish.js";
+import { Accounts } from "./lib/accounts.js";
+import { serviceFor } from "./lib/mail.js";
+import { PcStats } from "./lib/stats.js";
+import { HUD_DEFAULTS, THEMES, clampSize, place, placePanel, stretch } from "./lib/hud-place.js";
+import { GLASS_CSS, glass } from "./lib/claude-look.js";
+import { BANK_SITE, claimSetupCode } from "./lib/bank.js";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const BANK_EVERY = 12 * 3600e3;
+
+let win = null; // the panel that shows one tab
+let claude = null; // claude.ai, shown over the panel on its tab
+let hud = null; // the ring, or the small orb
+let hudMode = "ring";
+let openTab = "home";
+let dragTimer = null;
+let stretchTimer = null;
+let beforeFill = null; // panel bounds to go back to after filling the screen
+let stats;
+let tray = null;
+let hub, store, videos, spanish, accounts;
+let quitting = false;
+let pushTimer = null;
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: "media", privileges: { secure: true, supportFetchAPI: true, stream: true } },
+]);
+app.setAppUserModelId("app.homebase.desktop");
+
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on("second-instance", () => showWindow());
+  app.whenReady().then(start);
+}
+
+// ---------- secrets, encrypted by Windows for this user account ----------
+
+function saveSecret(name, value) {
+  if (!safeStorage.isEncryptionAvailable())
+    throw new Error("Windows cannot encrypt this right now, so it was not saved.");
+  store.save(`secret-${name}`, safeStorage.encryptString(value).toString("base64"));
+  store.flush();
+}
+
+function readSecret(name) {
+  const saved = store.load(`secret-${name}`, null);
+  if (!saved) return null;
+  try {
+    return safeStorage.decryptString(Buffer.from(saved, "base64"));
+  } catch {
+    return null; // saved by another Windows account
+  }
+}
+
+const secrets = {};
+const secret = (name) => (secrets[name] ??= readSecret(name));
+function setSecret(name, value) {
+  if (value) saveSecret(name, value);
+  else store.remove(`secret-${name}`);
+  secrets[name] = value;
+}
+
+function getClient() {
+  const apiKey = secret("claude");
+  if (!apiKey) throw new Error("Add your Claude API key in Settings first. The agents need it to work.");
+  return new Anthropic({ apiKey });
+}
+
+// ---------- state ----------
+
+function broadcast(channel, data) {
+  for (const w of [win, hud]) if (w && !w.isDestroyed()) w.webContents.send(channel, data);
+}
+
+function pushState() {
+  pushTimer ??= setTimeout(() => {
+    pushTimer = null;
+    broadcast("state", fullState());
+  }, 80);
+}
+
+function fullState() {
+  return {
+    ...hub.snapshot(),
+    spanish: spanish.view(),
+    hasKey: !!secret("claude"),
+    bankLinked: !!secret("bank"),
+    accounts: accounts.view(),
+    events: accounts.events(),
+    opensAtStartup: app.getLoginItemSettings().openAtLogin,
+    videoFolders: videoFolders(),
+    version: app.getVersion(),
+    hud: { ...hudSettings(), mode: hudMode, openTab: win?.isVisible() ? openTab : null, themes: THEMES },
+  };
+}
+
+function videoFolders() {
+  if (hub.settings.videoFolders) return hub.settings.videoFolders;
+  const bundled = path.join(process.resourcesPath, "videos");
+  return [bundled, path.join(app.getPath("downloads"), "ai"), app.getPath("videos")].filter((f) => fs.existsSync(f));
+}
+
+function notify(title, body, tab) {
+  if (!Notification.isSupported() || (win?.isVisible() && win.isFocused())) return;
+  const n = new Notification({ title, body });
+  n.on("click", () => showWindow(tab));
+  n.show();
+}
+
+async function syncBank() {
+  const access = secret("bank");
+  if (!access) throw new Error("No bank is linked.");
+  return hub.syncBank(access);
+}
+
+function everyMinute() {
+  accounts.tick();
+  spanish.tick();
+  hub.runDaily();
+  if (secret("bank") && Date.now() - hub.money.bankAt > BANK_EVERY) syncBank().catch(() => {});
+}
+
+// ---------- what the window may ask for ----------
+
+const actions = {
+  state: () => fullState(),
+
+  openTab: (tab) => showWindow(String(tab)),
+  tabShown: (tab) => {
+    openTab = String(tab);
+    watchPc();
+    pushState();
+  },
+  panel: (what) => {
+    if (what === "close") win.close();
+    if (what === "min") win.minimize();
+    if (what === "max") fillScreen();
+  },
+  stretch: (edge) => stretchPanel(edge && String(edge)),
+  hudMode: (m) => setHudMode(m === "orb" ? "orb" : "ring"),
+  hudSet: (patch) => changeHud(patch),
+  hudReset: () => changeHud({ pos: null }),
+  hudDrag: (on) => dragHud(!!on),
+  hudThrough: (on) => {
+    // Only Windows and macOS keep reporting the mouse to a window that ignores clicks.
+    if (process.platform !== "linux") hud.setIgnoreMouseEvents(!!on, { forward: true });
+  },
+  hudMenu: () => hudMenu().popup({ window: hud }),
+
+  addTask: (text, due) => hub.addTask(String(text), due),
+  updateTask: (id, patch) => hub.updateTask(id, patch),
+  removeTask: (id) => hub.removeTask(id),
+
+  send: (text) => hub.send(String(text)),
+  stopMain: () => hub.stopMain(),
+  retryMain: () => hub.retryMain(),
+
+  askAgent: (agent, text) => hub.askAgent(agent, String(text)),
+  runNow: (agent) => hub.askAgent(agent, AGENTS[agent].daily),
+  stopJob: (id) => hub.stopJob(id),
+  resumeJob: (id) => hub.resumeJob(id),
+  removeJob: (id) => hub.removeJob(id),
+  openJobFolder: async (id) => {
+    const problem = await shell.openPath(hub.jobFolder(id));
+    if (problem) throw new Error("That folder could not be opened. It may have been moved or deleted.");
+  },
+  setDaily: (agent, on) => {
+    hub.settings.daily = { ...hub.settings.daily, [agent]: !!on };
+    hub.changed();
+    if (on) hub.runDaily();
+  },
+
+  videos: () => videos.scan(videoFolders()),
+  openVideo: async (id) => {
+    const file = videos.pathOf(id);
+    const problem = file ? await shell.openPath(file) : "missing";
+    if (problem) throw new Error("That video could not be opened. It may have been moved or deleted.");
+  },
+  addVideoFolder: async () => {
+    const r = await dialog.showOpenDialog(win, { properties: ["openDirectory"], title: "Choose a folder with videos" });
+    if (r.canceled) return;
+    hub.settings.videoFolders = [...new Set([...videoFolders(), ...r.filePaths])];
+    hub.changed();
+  },
+  removeVideoFolder: (folder) => {
+    hub.settings.videoFolders = videoFolders().filter((f) => f !== folder);
+    hub.changed();
+  },
+  addLink: (title, url) => {
+    let u;
+    try {
+      u = new URL(String(url).trim());
+    } catch {
+      throw new Error("Paste the full link, starting with https://");
+    }
+    if (u.protocol !== "https:") throw new Error("Paste the full link, starting with https://");
+    hub.links.unshift({ id: `l${Date.now()}`, title: String(title).trim() || u.hostname + u.pathname, url: u.href });
+    hub.changed();
+  },
+  removeLink: (id) => {
+    hub.links = hub.links.filter((l) => l.id !== id);
+    hub.changed();
+  },
+  openLink: (id) => {
+    const link = hub.links.find((l) => l.id === id);
+    if (link) openWebVideo(link);
+  },
+
+  addCalendar: (name, link) => accounts.addCalendar(name, link),
+  addMail: (address, password) => accounts.addMail(address, password),
+  linkSocial: (key) => accounts.linkSocial(key),
+  removeAccount: (kind, id) => accounts.remove(kind, id),
+  refreshAccounts: () => accounts.tick(Date.now(), true),
+  readMail: (id, uid) => accounts.message(id, uid),
+  openPasswordPage: (address) => shell.openExternal(serviceFor(address).passwords),
+  allowAccounts: (on) => {
+    hub.settings.accountsConsent = !!on;
+    hub.changed();
+  },
+
+  money: (month) => hub.moneyView(month),
+  allowMoney: (on) => {
+    hub.settings.moneyConsent = !!on;
+    hub.changed();
+  },
+  importStatements: async () => {
+    const r = await dialog.showOpenDialog(win, {
+      properties: ["openFile", "multiSelections"],
+      title: "Choose statement files",
+      filters: [{ name: "Bank statements (CSV)", extensions: ["csv"] }],
+    });
+    if (r.canceled) return [];
+    return r.filePaths.map((f) => {
+      const source = path.basename(f);
+      try {
+        return hub.importStatement(fs.readFileSync(f, "utf8"), source);
+      } catch (err) {
+        return { source, error: err.message };
+      }
+    });
+  },
+  setBudget: (category, amount) => hub.setBudget(category, Number(amount) || 0),
+  setCategory: (contains, category) => hub.setCategory(contains, category),
+  flipStatement: (source) => hub.flipStatement(source),
+  removeStatement: (source) => hub.removeStatement(source),
+  openBankSite: () => shell.openExternal(BANK_SITE),
+  linkBank: async (code) => {
+    // The code works once, so the link is saved before anything else can fail.
+    setSecret("bank", await claimSetupCode(String(code)));
+    pushState();
+    return syncBank();
+  },
+  syncBank: () => syncBank(),
+  unlinkBank: () => {
+    setSecret("bank", null);
+    hub.forgetBank();
+  },
+
+  moreSpanish: () => spanish.more(),
+  spanishKnown: (es, known) => spanish.setKnown(es, !!known),
+  spanishSettings: (s) => spanish.configure(s),
+
+  saveKey: async (key) => {
+    const apiKey = String(key).trim();
+    try {
+      await new Anthropic({ apiKey, maxRetries: 1 }).models.list({ limit: 1 });
+    } catch (err) {
+      if (err instanceof Anthropic.AuthenticationError)
+        throw new Error("Claude did not accept that key. Copy the whole key and try again.");
+      throw new Error("The key could not be checked. Make sure you are online and try again.");
+    }
+    setSecret("claude", apiKey);
+    pushState();
+  },
+  forgetKey: () => {
+    setSecret("claude", null);
+    pushState();
+  },
+  openKeySite: () => shell.openExternal("https://platform.claude.com/settings/keys"),
+  setModel: (which, model) => {
+    if (!["mainModel", "helperModel"].includes(which) || !MODELS.includes(model)) throw new Error("Unknown model.");
+    hub.settings[which] = model;
+    hub.changed();
+  },
+  setStartup: (on) => {
+    setStartup(!!on);
+    pushState();
+  },
+  claudePage: (box) => placeClaude(box),
+  reloadClaude: () => claude?.webContents.loadURL(CLAUDE).catch(() => {}),
+  openWeb: (url) => {
+    if (/^https:\/\//i.test(url)) return shell.openExternal(url);
+  },
+};
+
+ipcMain.handle("homebase", async (event, action, args) => {
+  if (![win?.webContents, hud?.webContents].includes(event.sender) || !Object.hasOwn(actions, action)) return { error: "Not allowed." };
+  try {
+    return { value: await actions[action](...args) };
+  } catch (err) {
+    return { error: err.message };
+  }
+});
+
+function setStartup(on) {
+  // Only the installed app can register itself; a development copy would register plain Electron.
+  if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: on });
+}
+
+// ---------- the ring and the small orb ----------
+
+const hudSettings = () => ({ ...HUD_DEFAULTS, ...hub.settings.hud });
+
+function hudArea() {
+  const { pos } = hudSettings();
+  return (pos ? screen.getDisplayNearestPoint(pos) : screen.getPrimaryDisplay()).workArea;
+}
+
+function layHud() {
+  if (!hud || hud.isDestroyed()) return;
+  const h = hudSettings();
+  hud.setBounds(place(h[hudMode], h.pos, hudArea()));
+  hud.setAlwaysOnTop(h.onTop, "floating");
+}
+
+function changeHud(patch) {
+  const h = hudSettings();
+  if (patch.ring) h.ring = clampSize("ring", patch.ring);
+  if (patch.orb) h.orb = clampSize("orb", patch.orb);
+  if (patch.glass !== undefined) h.glass = clampSize("glass", patch.glass);
+  if (THEMES.includes(patch.theme)) h.theme = patch.theme;
+  if (["tokyo", "clear"].includes(patch.scene)) {
+    h.scene = patch.scene;
+    h.glass = patch.scene === "tokyo" ? 10 : 26;
+  }
+  for (const k of ["onTop", "autoShrink", "claudeGlass"]) if (typeof patch[k] === "boolean") h[k] = patch[k];
+  if (patch.pos !== undefined) h.pos = patch.pos;
+  const redress = claude && glassy(h) !== glassy(hudSettings());
+  hub.settings.hud = h;
+  if (redress) claude.webContents.reload();
+  layHud();
+  hub.changed();
+}
+
+function setHudMode(m) {
+  hudMode = m;
+  layHud();
+  hud.showInactive();
+  if (m === "ring") hud.focus();
+  pushState();
+}
+
+/** Follows the mouse until the button is let go. Position comes from the system, so it works across screens. */
+function dragHud(on) {
+  clearInterval(dragTimer);
+  dragTimer = null;
+  const b = hud.getBounds();
+  if (!on) return changeHud({ pos: { x: b.x + b.width / 2, y: b.y + b.height / 2 } });
+  const from = screen.getCursorScreenPoint();
+  const size = hudSettings()[hudMode];
+  dragTimer = setInterval(() => {
+    const now = screen.getCursorScreenPoint();
+    // Size is set each time because Windows can drift it on scaled displays.
+    hud.setBounds({ x: b.x + now.x - from.x, y: b.y + now.y - from.y, width: size, height: size });
+  }, 16);
+}
+
+/** See-through windows can't use Windows' own resizing or maximizing, so the panel does both itself. */
+function stretchPanel(edge) {
+  clearInterval(stretchTimer);
+  if (!edge) return;
+  beforeFill = null;
+  const b = win.getBounds();
+  const from = screen.getCursorScreenPoint();
+  stretchTimer = setInterval(() => {
+    const now = screen.getCursorScreenPoint();
+    win.setBounds(stretch(b, edge, now.x - from.x, now.y - from.y));
+  }, 16);
+}
+
+function fillScreen() {
+  const b = win.getBounds();
+  const area = screen.getDisplayMatching(b).workArea;
+  const full = b.width >= area.width && b.height >= area.height;
+  win.setBounds(full && beforeFill ? beforeFill : area);
+  beforeFill = full ? null : b;
+}
+
+function hudMenu() {
+  const h = hudSettings();
+  return Menu.buildFromTemplate([
+    { label: "Talk to the main agent", click: () => showWindow("home") },
+    { label: hudMode === "orb" ? "Open the ring" : "Shrink to the small orb", click: () => setHudMode(hudMode === "orb" ? "ring" : "orb") },
+    { type: "separator" },
+    { label: "Color", submenu: THEMES.map((t) => ({ label: t[0].toUpperCase() + t.slice(1), type: "radio", checked: h.theme === t, click: () => changeHud({ theme: t }) })) },
+    { label: "Always on top", type: "checkbox", checked: h.onTop, click: (i) => changeHud({ onTop: i.checked }) },
+    { label: "Reset position", click: () => changeHud({ pos: null }) },
+    { type: "separator" },
+    { label: "Quit Homebase", click: () => app.quit() },
+  ]);
+}
+
+function createHud() {
+  hud = new BrowserWindow({
+    ...place(hudSettings().ring, hudSettings().pos, hudArea()),
+    title: "Homebase ring",
+    frame: false,
+    transparent: true,
+    hasShadow: false,
+    resizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    show: false,
+    webPreferences: { preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true },
+  });
+  lockDown(hud);
+  hud.on("close", (e) => !quitting && e.preventDefault());
+  hud.once("ready-to-show", () => {
+    layHud();
+    hud.showInactive();
+  });
+  hud.loadFile(path.join(here, "ui/hud.html"));
+  screen.on("display-metrics-changed", layHud);
+  screen.on("display-removed", layHud);
+}
+
+/** Tucks the ring away once the person moves on to another app. */
+app.on("browser-window-blur", () => {
+  setTimeout(() => {
+    if (quitting || dragTimer || hudMode === "orb" || !hudSettings().autoShrink) return;
+    if (!BrowserWindow.getFocusedWindow()) setHudMode("orb");
+  }, 400);
+});
+
+/** GPU and network readings run only while someone can see them. */
+function watchPc() {
+  stats.watch(openTab === "pc" && !!win?.isVisible() && !win.isMinimized());
+}
+
+// ---------- windows ----------
+
+function lockDown(w) {
+  w.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  w.webContents.on("will-navigate", (e) => e.preventDefault());
+}
+
+function openWebVideo(link) {
+  const w = new BrowserWindow({
+    width: 1100,
+    height: 720,
+    title: link.title,
+    autoHideMenuBar: true,
+    webPreferences: { sandbox: true, contextIsolation: true, partition: "persist:web-videos" },
+  });
+  w.webContents.session.setPermissionRequestHandler((_wc, permission, done) => done(permission === "fullscreen"));
+  w.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith("https://")) shell.openExternal(url);
+    return { action: "deny" };
+  });
+  w.loadURL(link.url).catch(() => {});
+}
+
+const CLAUDE = process.env.HOMEBASE_CLAUDE_URL ?? "https://claude.ai/";
+const hostIs = (url, ...names) => {
+  try {
+    const u = new URL(url);
+    return u.origin === new URL(CLAUDE).origin || (u.protocol === "https:" && names.some((n) => u.hostname === n || u.hostname.endsWith(`.${n}`)));
+  } catch {
+    return false;
+  }
+};
+
+const glassy = (h) => h.claudeGlass && h.scene === "tokyo";
+
+/** claude.ai runs in its own locked-down page with its own sign-in. It has no preload, so it can't use Homebase or read its data. */
+function openClaude() {
+  claude = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, partition: "persist:claude" } });
+  const page = claude.webContents;
+  const allowed = ["clipboard-sanitized-write", "fullscreen"];
+  page.session.setPermissionRequestHandler((_wc, permission, done) => done(allowed.includes(permission)));
+  page.on("will-navigate", (e) => {
+    if (hostIs(e.url, "claude.ai", "anthropic.com", "claude.com", "accounts.google.com", "appleid.apple.com")) return;
+    e.preventDefault();
+    if (e.url.startsWith("https://")) shell.openExternal(e.url);
+  });
+  page.setWindowOpenHandler(({ url }) => {
+    // Sign-in windows have to stay here to finish; every other link goes to the normal browser.
+    if (hostIs(url, "accounts.google.com", "appleid.apple.com"))
+      return { action: "allow", overrideBrowserWindowOptions: { width: 520, height: 680, autoHideMenuBar: true, webPreferences: { sandbox: true, contextIsolation: true, partition: "persist:claude" } } };
+    if (url.startsWith("https://")) shell.openExternal(url);
+    return { action: "deny" };
+  });
+  // Only claude.ai turns to glass. Sign-in pages keep a normal white background.
+  const dressed = () => glassy(hudSettings()) && hostIs(page.getURL(), "claude.ai");
+  page.on("did-navigate", () => claude.setBackgroundColor(dressed() ? "#00000000" : "#ffffff"));
+  page.on("dom-ready", () => {
+    if (!dressed()) return;
+    page.insertCSS(GLASS_CSS).catch(() => {});
+    page.executeJavaScriptInIsolatedWorld(1001, [{ code: `(${glass})()` }]).catch(() => {});
+  });
+  page.on("did-fail-load", (_e, code, _text, _url, mainFrame) => {
+    if (mainFrame && code !== -3) win.webContents.send("claude-problem", "Claude couldn't be reached. Check your internet connection, then choose Reload.");
+  });
+  claude.setBorderRadius(14);
+  claude.setVisible(false);
+  win.contentView.addChildView(claude);
+  page.loadURL(CLAUDE).catch(() => {});
+}
+
+function placeClaude(box) {
+  if (!box) return claude?.setVisible(false);
+  if (!claude) openClaude();
+  const [x, y, width, height] = ["x", "y", "width", "height"].map((k) => Math.max(0, Math.round(Number(box[k]) || 0)));
+  claude.setBounds({ x, y, width, height });
+  claude.setVisible(true);
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    ...placePanel(place(hudSettings().ring, hudSettings().pos, hudArea()), hudArea()),
+    minWidth: 680,
+    minHeight: 480,
+    frame: false,
+    transparent: true,
+    hasShadow: false,
+    resizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    show: false,
+    title: "Homebase",
+    icon: path.join(here, "build/icon.png"),
+    autoHideMenuBar: true,
+    webPreferences: { preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true },
+  });
+  lockDown(win);
+  for (const e of ["show", "hide", "minimize", "restore"])
+    win.on(/** @type {any} */ (e), () => {
+      watchPc();
+      pushState();
+    });
+  win.on("close", (e) => {
+    if (quitting) return;
+    e.preventDefault(); // helpers keep working in the tray
+    win.hide();
+    if (!hub.settings.trayNoticeShown) {
+      hub.settings.trayNoticeShown = true;
+      hub.changed();
+      notify("Homebase is still running", "Your helpers keep working. Right-click the orb to quit.");
+    }
+  });
+  win.once("ready-to-show", () => win.show());
+  win.loadFile(path.join(here, "ui/index.html"));
+}
+
+function showWindow(tab) {
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  if (tab) win.webContents.send("open-tab", tab);
+}
+
+function start() {
+  const data = path.join(app.getPath("userData"), "data");
+  store = new Store(data);
+  videos = new VideoLibrary();
+  accounts = new Accounts({ store, secrets: { get: secret, set: setSecret }, onChange: pushState });
+  hub = new Hub({
+    store,
+    accounts,
+    getClient,
+    outputs: path.join(app.getPath("documents"), "Homebase"),
+    listVideos: () => videos.list(),
+    onChange: pushState,
+    onDelta: (d) => broadcast("delta", d),
+    notify: (title, body, tab) => notify(title, body, tab),
+  });
+  spanish = new SpanishBot({
+    store,
+    onChange: pushState,
+    onNew: (words) => notify("New Spanish words", words.map((w) => w.es).join(" · "), "spanish"),
+    generate: async (known) => (secret("claude") ? generateWords(getClient(), hub.settings.helperModel, known) : []),
+  });
+  if (!hub.settings.startupSet && app.isPackaged) {
+    setStartup(true);
+    hub.settings.startupSet = true;
+    hub.changed();
+  }
+
+  nativeTheme.themeSource = "dark"; // so claude.ai picks its dark colors when it follows the computer
+  protocol.handle("media", (req) => videos.respond(req));
+  Menu.setApplicationMenu(null);
+  stats = new PcStats({ onSample: (s) => broadcast("stats", s) });
+  stats.start();
+  createWindow();
+  createHud();
+  videos.scan(videoFolders());
+
+  tray = new Tray(nativeImage.createFromPath(path.join(here, "build/icon.png")).resize({ width: 16, height: 16 }));
+  tray.setToolTip("Homebase");
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: "Open Homebase", click: () => showWindow() },
+      { label: "Open the ring", click: () => setHudMode("ring") },
+      { label: "Reset ring position", click: () => changeHud({ pos: null }) },
+      { type: "separator" },
+      { label: "Quit", click: () => app.quit() },
+    ]),
+  );
+  tray.on("click", () => showWindow());
+
+  everyMinute();
+  setInterval(everyMinute, 60e3);
+}
+
+app.on("before-quit", () => {
+  if (quitting) return;
+  quitting = true;
+  clearInterval(dragTimer);
+  clearInterval(stretchTimer);
+  stats?.stop();
+  spanish?.changed();
+  if (accounts) store.save("accounts", accounts.data);
+  hub?.shutdown();
+});
+app.on("window-all-closed", () => {});

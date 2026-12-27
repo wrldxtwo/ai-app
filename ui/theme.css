@@ -1,0 +1,20 @@
+@font-face { font-family: Saira; src: url(saira.woff2) format("woff2"); font-weight: 100 900; }
+:root {
+  color-scheme: dark; --display: Saira, "Segoe UI", sans-serif;
+  --solid: 68%; /* how much of the glass is tint rather than desktop; set from Settings */
+  --raised: color-mix(in srgb, var(--accent) 17%, transparent);
+  --line: color-mix(in srgb, var(--accent) 27%, transparent);
+}
+:root, [data-theme=rain] {
+  --accent: #b4e2f5; --glow: #5aa6c9; --on-accent: #06202c; --second: #ff9cc4;
+  --bg: #07121a; --panel: #10212d; --text: #f6fbfe; --muted: #c6d8e2; --warn: #ffcb94; --bad: #ffb0aa;
+}
+[data-theme=blue] {
+  --accent: #74c8ff; --glow: #1f86ff; --on-accent: #02142b;
+  --bg: #040c1a; --panel: #0a1a33; --text: #f3f9ff; --muted: #bcd2ea; --warn: #ffc27a; --bad: #ffaaa3; --second: #ffc27a;
+}
+[data-theme=cyan] { --second: #ffc27a; --accent: #7df0f2; --glow: #0fb9ca; --on-accent: #032123; --bg: #041013; --panel: #0a2127; --muted: #b6d5da; }
+[data-theme=violet] { --second: #ffc27a; --accent: #cbb6ff; --glow: #7d55ff; --on-accent: #150a33; --bg: #0b0819; --panel: #1a1336; --muted: #cbc3e8; }
+[data-theme=green] { --second: #ffc27a; --accent: #82f2b7; --glow: #14b86a; --on-accent: #042313; --bg: #04100b; --panel: #0b2318; --muted: #b7d6c6; }
+[data-theme=amber] { --second: #ffa286; --accent: #ffd085; --glow: #ea8a0c; --on-accent: #2a1700; --bg: #120b04; --panel: #26190b; --muted: #dcc6aa; --warn: #ffa286; }
+.icon { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex: none; }

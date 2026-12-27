@@ -1,0 +1,16 @@
+# Homebase
+
+Windows desktop app: tasks, videos, Spanish words, and a main agent that runs three background helpers (Research, App ideas, Money). A round desktop menu that shrinks to an orb opens each screen, and calendar, email and social accounts can be linked view-only.
+
+- `npm install`, then `npm start` to run it, `npm test` for the tests.
+- `npm run dist` builds the installer into `dist/`. Needs `makensis`, and the videos to include in `videos/`.
+- `npm run dist:small` builds `Homebase-Installer.exe` (about 2 MB, no videos), which downloads Electron from its GitHub release while installing and checks its SHA-256. Made because the 400 MB file would not download for Anthony.
+- `lib/` has no Electron code, so it can be reused for a phone version. `main.js` is the Windows shell and `ui/` the screens.
+- Data lives in `%APPDATA%\Homebase\data`. The API key, bank link and account passwords are encrypted with Windows' own protection.
+- `ui/hud.*` is the ring and orb window, `ui/index.html` the panel. `lib/stats.js` reads the PC; graphics card and network use PowerShell, so they only work on Windows.
+- Accounts: `lib/calendar.js` (private iCal link), `lib/mail.js` (IMAP with an app password, inbox opened read-only), `lib/social.js` (Windsor.ai key). To add another kind, write a reader and list it in `lib/accounts.js`.
+- The Claude tab is claude.ai in its own `WebContentsView` (`openClaude` in `main.js`): separate sign-in, no preload, no access to Homebase data. `lib/claude-look.js` makes its large backgrounds clear so the rain shows through; Settings, Glass on the Claude tab turns that off.
+- `node test/drive.mjs` clicks through the real app with a stand-in for Claude and sample accounts, and saves screenshots to `shots/`.
+- Both windows are transparent, which rules out Windows' own resize, maximize and blur; `main.js` resizes and fills the screen itself. `--solid` (Settings, See-through glass) sets how much tint the glass has.
+- `ui/rain.js` draws the Tokyo picture (`ui/scene.js`) behind the panes as wet glass with WebGL. It slows down when another app has the focus and stops when hidden. If WebGL isn't available the panes fall back to plain glass. Settings, Background switches to the desktop.
+- `node test/look.mjs Home Settings` takes quick pictures of the ring and the named tabs.
