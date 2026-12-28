@@ -27,9 +27,10 @@ Windows desktop app: tasks, videos, Spanish words, and a main agent that runs th
 
 ## Phone version
 
-`phone/` is Homebase for an iPhone: a private Claude artifact (a page on claude.ai) with the same look, opened in the Claude app or Safari. `node tools/build-phone.mjs` puts it together in `dist/phone`, sharing the hologram, rings, rain, colors and Spanish words with `ui/` and `lib/`; `node test/phone.mjs` clicks through it with stand-ins (needs Playwright).
+`phone/` is Homebase for an iPhone: a private Claude artifact (a page on claude.ai) with the same look, opened in the Claude app or Safari. `node tools/build-phone.mjs` puts it together in `dist/phone`, sharing the hologram, rain, colors and Spanish words with `ui/` and `lib/`; `node test/phone.mjs` clicks through it with stand-ins (needs Playwright).
 
 - Tasks, conversation, words and settings are kept in the artifact's database, under the person's own private path (`phone/store.js`). They are separate from the desktop app's data.
 - The main agent and helpers (`phone/agent.js`) run on the person's own Claude plan, with no API key, and only while the page is open. Calendar and email come from their Google Calendar and Gmail connectors, view-only. After the agent has looked at either, it can't start a web job in the same turn.
+- The round display on Home (`phone/rings.js`) shows the hours of the day, today's tasks, and the time to the next event (full at six hours or more). The daily briefing (`Agent.brief`) runs the first time the app is open each day after 4 AM. Without permission to read the accounts it is put together on the phone from the task list alone; with it, Claude writes it from the tasks, calendar and newest email.
 - The artifact has to declare `db`, `user`, `sample` (with web search), `tts`, `ui`, and `mcp` for `Google Calendar: list_events` and `Gmail: search_threads, get_thread`.
 - Videos go in `phone/videos` (not in Git), 720p and under 10 MB each: `name.mp4`, `name.jpg`, and a `videos.json` list of `file`, `title` and `size`.

@@ -43,6 +43,7 @@ function standIn() {
     const words = typeof input === "string" ? input : input.at(-1).content;
     const use = async (name, args) => { try { return await opts.tools.find((t) => t.name === name).execute(args); } catch (e) { return `ERROR ${e.message}`; } };
     let text = "Start with **Post episode 1**, since it is due today.";
+    if (words.startsWith("Write the daily briefing")) return { text: "Good morning. Sam is waiting for an answer about the invoice." };
     if (opts.webSearch) return { text: "# Result\nHeat pumps cost less to run.\n- One\n- Two", sources: [{ url: "https://example.com/a", title: "<b>A</b> source" }, { url: "javascript:alert(1)", title: "bad" }] };
     if (words.includes("<helper_report>")) text = "The research is back: heat pumps cost less to run.";
     else if (/heat pumps/.test(words)) { await use("start_job", { helper: "research", title: "Compare heat pumps", instructions: "Compare" }); text = "I asked Research to compare them."; }
@@ -56,7 +57,7 @@ function standIn() {
   sample.json = async () => [];
   const at = (day, hour) => { const d = new Date(); d.setDate(d.getDate() + day); d.setHours(hour, 0, 0, 0); return d.toISOString(); };
   const mcp = { callTool: async (server, tool, input) => {
-    if (tool === "list_events") return { payload: { events: [{ summary: "Coffee with Jordan", start: { dateTime: at(0, 23) }, end: { dateTime: at(1, 0) } }, { summary: "<img src=x onerror=window.bad=1>", location: "Main St", start: { dateTime: at(1, 9) }, end: { dateTime: at(1, 10) } }] } };
+    if (tool === "list_events") return { payload: { events: [{ summary: "Coffee with Jordan", start: { dateTime: at(0, 12) }, end: { dateTime: at(0, 13) } }, { summary: "<img src=x onerror=window.bad=1>", location: "Main St", start: { dateTime: at(1, 9) }, end: { dateTime: at(1, 10) } }] } };
     if (tool === "search_threads") return { payload: { threads: [{ id: "t1", messages: [{ subject: "Your invoice", snippet: "Here is the invoice you asked for last week", sender: "sam@example.com", date: at(0, 0), labelIds: ["UNREAD"], addressDisplayNames: [{ displayName: "Sam", emailAddress: "sam@example.com" }] }] }] } };
     if (tool === "get_thread") return { payload: { messages: [{ sender: "sam@example.com", date: at(0, 0), plaintextBody: "Hello,\n<script>window.bad=1</script>\nSam" }] } };
     throw new Error(`${server} ${tool} ${JSON.stringify(input)}`);
@@ -71,8 +72,12 @@ const browser = await chromium.launch({ args: ["--use-gl=angle", "--use-angle=sw
 const { defaultBrowserType: _, ...phone } = devices["iPhone 15"];
 const context = await browser.newContext(phone);
 await context.addInitScript(standIn);
+// Always half past nine in the morning, so the day looks the same whenever this runs.
+const morning = new Date();
+morning.setHours(9, 30, 0, 0);
 const page = await context.newPage();
 page.setDefaultTimeout(6000);
+await page.clock.setSystemTime(morning);
 const errors = [];
 page.on("pageerror", (e) => errors.push(String(e.stack)));
 page.on("console", (m) => ["error", "warning"].includes(m.type()) && !/GL Driver|GPU stall/.test(m.text()) && errors.push(m.text()));
@@ -85,8 +90,13 @@ try {
   await page.goto(url);
   await page.getByText("Coffee with Jordan").waitFor();
   await page.waitForTimeout(2600);
+  await page.locator(".msg.agent", { hasText: "Your task list is clear." }).waitFor();
+  await page.locator(".reading.next", { hasText: "In 2 h 30 min" }).waitFor();
+  assert.deepEqual(await page.evaluate(() => [window.said.length, window.asked.length]), [0, 0], "the first briefing waits for a touch to speak, and needs no Claude");
   await shot("home");
   await noSideways("Home");
+  await page.getByRole("button", { name: "Hear it" }).tap();
+  await page.waitForFunction(() => window.said.length === 1);
 
   await tab("Tasks");
   for (const [text, day] of [["Post episode 1", "Today"], ["Order a microphone for the studio with a boom arm", "No date"]]) {
@@ -106,7 +116,7 @@ try {
   await tab("Home");
   await ask("add milk to my list");
   await page.locator(".msg.agent", { hasText: "Added." }).waitFor();
-  await page.locator(".fact.tr", { hasText: "2 open" }).waitFor();
+  await page.locator(".reading", { hasText: "1 of 3 done" }).waitFor();
   await ask("compare heat pumps");
   await page.getByText("The research is back").waitFor({ timeout: 8000 });
   await page.waitForTimeout(600);
@@ -122,6 +132,15 @@ try {
   await page.getByLabel("Close").tap();
   await ask("what is on my calendar");
   await page.locator(".msg.agent", { hasText: "Not after looking" }).waitFor();
+  await page.getByLabel("Brief me", { exact: true }).tap();
+  await page.locator(".msg.agent", { hasText: "Sam is waiting" }).waitFor();
+  assert.ok(await page.evaluate(() => window.asked.at(-1).input.includes("Your invoice")), "the briefing sees new email once allowed");
+  await page.waitForTimeout(1500);
+  assert.ok(await page.locator(".chat").evaluate((c) => c.scrollHeight - c.scrollTop - c.clientHeight < 5), "the newest message is in view");
+  await shot("briefing");
+  await ask("add milk again");
+  await page.locator(".msg.agent", { hasText: "Added." }).nth(1).waitFor();
+  assert.ok(await page.evaluate(() => !JSON.stringify(window.asked.at(-1).input).includes("Sam is waiting")), "words from email stay out of the conversation");
   await ask("fail please");
   await page.getByText("reached your Claude limit").waitFor();
   assert.ok(await page.getByRole("button", { name: "Try again" }).isVisible());
@@ -161,10 +180,11 @@ try {
   }
 
   await page.reload();
-  await page.locator(".msg.agent", { hasText: "Added." }).waitFor();
+  await page.locator(".msg.agent", { hasText: "Added." }).first().waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "violet", "settings are kept");
+  assert.equal(await page.locator(".msg.agent", { hasText: "Good morning" }).count(), 2, "one briefing a day, plus the one asked for");
   await tab("Tasks");
-  await page.getByText("Buy milk").waitFor();
+  await page.getByText("Buy milk").first().waitFor();
   assert.equal(await page.evaluate(() => window.bad), undefined, "text from others never runs");
   assert.deepEqual(errors, []);
 
@@ -173,6 +193,7 @@ try {
   await page.setViewportSize({ width: 360, height: 640 });
   await page.waitForTimeout(300);
   await noSideways("A small phone");
+  await page.waitForTimeout(2200);
   await shot("small");
   console.log("The phone version works.");
 } catch (err) {

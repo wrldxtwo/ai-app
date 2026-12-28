@@ -43,21 +43,25 @@ option { background: var(--panel); }
 
 /* home */
 .home { height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
-.around { position: relative; height: 44vh; margin: 14px 18px 0; transition: height .35s; }
-.home.chatting .around { height: 27vh; }
-.stagebox { position: absolute; inset: 0 12% 0; background: none; border: 0; padding: 0; }
-.holo { position: absolute; inset: 0 0 6%; width: 100%; height: 94%; z-index: 1; }
-.core { position: absolute; left: 50%; bottom: 0; width: 220px; height: 220px; transform: translate(-50%, 42%) rotateX(74deg); }
-.home.chatting .core { width: 150px; height: 150px; }
-.fact { position: absolute; z-index: 2; max-width: 36%; min-height: 44px; background: none; border: 0; padding: 0; text-align: left; color: var(--muted); font-size: 14px; line-height: 1.3; overflow-wrap: anywhere; }
+.around { position: relative; margin: 12px 18px 0; }
+.dial { position: relative; display: block; width: min(40vh, 74vw); aspect-ratio: 1; margin: 0 auto; background: none; border: 0; border-radius: 50%; padding: 0; transition: width .35s; }
+.home.chatting .dial { width: min(34vh, 64vw); }
+.rings { position: absolute; inset: 0; width: 100%; height: 100%; }
+.holo { position: absolute; inset: 9% 10% 10%; width: 80%; height: 81%; }
+.readings { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 8px; }
+.reading { min-height: 44px; background: none; border: 0; padding: 0; text-align: left; color: var(--muted); font-size: 14px; line-height: 1.3; }
+.reading:last-child { text-align: right; }
+.reading b { display: block; color: var(--accent); font: 400 19px/1.2 var(--display); }
+.reading.next b { color: var(--second); }
+.reading span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fact { position: absolute; z-index: 2; max-width: 25%; min-height: 44px; background: none; border: 0; padding: 0; text-align: left; color: var(--muted); font-size: 14px; line-height: 1.3; overflow-wrap: anywhere; }
 .fact b { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--text); font: 400 19px/1.15 var(--display); }
-.fact.warn b { color: var(--second); }
-.fact.tl { left: 0; top: 0; } .fact.tr { right: 0; top: 0; } .fact.bl { left: 0; bottom: 0; } .fact.br { right: 0; bottom: 0; }
-.fact.tr, .fact.br { text-align: right; }
-.home.chatting .fact.bl, .home.chatting .fact.br { display: none; }
+.fact.tl { left: 0; top: 0; }
+.fact.tr { right: 0; top: 0; text-align: right; }
 .chat { overflow: auto; padding: 18px 18px 10px; display: flex; flex-direction: column; gap: 14px; }
 .msg { overflow-wrap: anywhere; }
 .msg.you { color: var(--accent); font: 400 18px/1.4 var(--display); white-space: pre-wrap; }
+.msg .row { margin-top: 10px; }
 .msg.helper { color: var(--muted); font-size: 14px; }
 .link { background: none; border: 0; padding: 0; color: var(--accent); text-align: left; }
 .starter { display: grid; gap: 8px; justify-items: start; margin: auto 0; }

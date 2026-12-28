@@ -59,9 +59,11 @@ const addTask = (text, due = "") => Store.put("tasks", { id: newId(), text: Stri
 
 function viewHome() {
   const root = h("div", { class: "home" });
-  const facts = Object.fromEntries([["tl", () => go("day")], ["tr", () => go("tasks")], ["bl", openHelpers], ["br", () => go("day", "email")]].map(([at, onclick]) =>
-    [at, h("button", { type: "button", class: `fact ${at}`, onclick })]));
-  const stage = h("button", { type: "button", class: "stagebox", "aria-label": "Stop speaking", onclick: () => (S.voice.state === "speaking" ? Voice.stop() : Look.appear()) }, Look.core, Look.holo);
+  const helpers = h("button", { type: "button", class: "fact tl", onclick: () => openHelpers() });
+  const email = h("button", { type: "button", class: "fact tr", onclick: () => go("day", "email") });
+  const tasks = h("button", { type: "button", class: "reading", onclick: () => go("tasks") });
+  const next = h("button", { type: "button", class: "reading next", onclick: () => go("day") });
+  const dial = h("button", { type: "button", class: "dial", "aria-label": "Brief me", onclick: () => (S.voice.state === "speaking" ? Voice.stop() : Agent.brief()) }, Look.ring, Look.holo);
   const chat = h("div", { class: "chat", "aria-label": "Conversation with the main agent" });
   const box = h("textarea", { id: "ask", rows: 1, placeholder: "Ask for anything", "aria-label": "Ask for anything", enterkeyhint: "send" });
   const fit = () => { box.style.height = "auto"; box.style.height = `${Math.min(box.scrollHeight, 130)}px`; };
@@ -79,52 +81,70 @@ function viewHome() {
     send();
   });
   const action = h("span");
-  root.append(h("div", { class: "around" }, stage, Object.values(facts)), chat, h("div", { class: "composer" }, box, action, round("settings", "Settings", openSettings)));
+  root.append(h("div", { class: "around" }, dial, helpers, email, h("div", { class: "readings" }, tasks, next)), chat, h("div", { class: "composer" }, box, action, round("settings", "Settings", openSettings)));
 
-  const fact = (el, big, small, warn) => {
-    el.replaceChildren(h("b", {}, big), small);
-    el.classList.toggle("warn", !!warn);
-  };
+  const fact = (el, big, small) => el.replaceChildren(h("b", {}, big), h("span", {}, small));
   const drawFacts = () => {
-    const next = S.events?.find((e) => e.day === localDay() && !e.allDay && e.end > Date.now()) ?? S.events?.find((e) => e.day === localDay() && e.allDay);
-    if (next) fact(facts.tl, next.title, next.allDay ? "All day" : showTime(next.start));
-    else fact(facts.tl, S.events ? "Free" : "Calendar", S.events ? "for the rest of today" : S.eventsError ? "Can't be reached" : "Checking");
-    const open = openTasks();
-    const late = open.filter(isLate).length;
-    fact(facts.tr, open.length ? `${open.length} open` : "All done", late ? `${late} late` : open.length === 1 ? "task" : "tasks", late);
-    const running = S.jobs.filter((j) => j.status === "running");
-    fact(facts.bl, running.length ? `${running.length} working` : "Helpers", running.at(-1)?.title ?? "Nothing running");
-    const unread = S.mail?.filter((m) => m.unread).length;
-    fact(facts.br, S.mail ? `${unread} unread` : "Email", S.mail ? "in your newest mail" : S.mailError ? "Can't be reached" : "Checking");
+    const r = reading();
+    fact(tasks, r.list.length ? `${r.done} of ${r.list.length} done` : "No tasks", r.late ? `${r.late} late` : "Tasks");
+    if (r.event) fact(next, r.event.start <= Date.now() ? "Now" : r.when, r.event.title);
+    else fact(next, S.events ? "Nothing next" : "Calendar", S.events ? "Next two weeks" : S.eventsError ? "Can't be reached" : "Checking");
+    const running = S.jobs.filter((j) => j.status === "running").length;
+    fact(helpers, running || "Helpers", running ? "working" : "Resting");
+    fact(email, S.mail ? S.mail.filter((m) => m.unread).length : "Email", S.mail ? "unread" : S.mailError ? "Can't be reached" : "Checking");
   };
   const live = h("div", { class: "msg muted" });
+  let stay = true; // at the newest message, until the person scrolls away from it
+  let count = 0;
+  for (const e of ["touchmove", "wheel"]) chat.addEventListener(e, () => requestAnimationFrame(() => (stay = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 60)), { passive: true });
   const starter = () => h("div", { class: "starter" }, h("h1", {}, hello()),
-    ["What should I do first today?", "Look something up for me", "Give me ideas to improve this app"].map((t) => btn(t, () => { box.value = draft.ask = t; box.focus(); })));
+    btn("Brief me on today", () => Agent.brief()), ["Look something up for me", "Give me ideas to improve this app"].map((t) => btn(t, () => { box.value = draft.ask = t; box.focus(); })));
   const drawChat = () => {
     root.classList.toggle("chatting", S.chat.length > 0);
-    const atEnd = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 90 || !chat.childElementCount;
+    if (S.chat.length > count && S.chat.at(-1).who === "you") stay = true;
+    count = S.chat.length;
     chat.replaceChildren(...S.chat.map((m) => m.who === "helper"
       ? h("div", { class: "msg helper" }, h("button", { type: "button", class: "link", onclick: () => openHelpers(m.jobId) }, m.text), " went to a helper")
-      : h("div", { class: `msg ${m.who}` }, m.who === "you" ? m.text : md(m.text))));
+      : h("div", { class: `msg ${m.who}` }, m.who === "you" ? m.text : md(m.text), m.brief && briefTools(m))));
     if (!S.chat.length && !S.busy) chat.append(starter());
     if (S.error) chat.append(h("div", { class: "row between" }, h("p", {}, S.error), btn("Try again", Agent.retry)));
     if (S.busy) chat.append(live);
-    drawLive();
     action.replaceChildren(S.busy ? round("close", "Stop", Agent.stop) : round("up", "Send", send, "go"));
-    if (atEnd) requestAnimationFrame(() => (chat.scrollTop = chat.scrollHeight));
+    drawLive();
   };
+  const lastBrief = () => S.chat.findLast((m) => m.brief)?.id;
+  const briefTools = (m) => m.id === lastBrief() && h("div", { class: "row wrap" },
+    btn("Hear it", async () => (await Voice.say(m.text)) || toast("This phone has no voice to use here.")),
+    !S.set.accounts && btn("Add my calendar and email", () => { Store.settings({ accounts: true }); Agent.brief(); }));
   const drawLive = () => {
     if (S.busy) live.replaceChildren(S.live ? md(S.live) : "Working on it");
+    if (stay && S.chat.length) chat.scrollTop = chat.scrollHeight;
   };
   show(root);
   Look.run();
   requestAnimationFrame(fit);
   return (what) => {
     if (what === "live") return drawLive();
+    dial.setAttribute("aria-label", S.voice.state === "speaking" ? "Stop speaking" : "Brief me");
     if (what === "voice") return;
     drawFacts();
-    if (["tab", "start", "chat", "tasks"].includes(what)) drawChat();
+    if (["tab", "start", "chat", "tasks", "set"].includes(what)) drawChat();
   };
+}
+/** What the round display shows: today's tasks, and how long until the next event. */
+function reading() {
+  const midnight = new Date().setHours(0, 0, 0, 0);
+  const open = openTasks();
+  const done = S.tasks.filter((t) => t.done && t.doneAt >= midnight).length;
+  const late = open.filter(isLate).length;
+  const now = Date.now();
+  const event = S.events?.find((e) => !e.allDay && e.end > now);
+  const minutes = event ? Math.max(0, Math.ceil((event.start - now) / 60e3)) : 0;
+  const hours = Math.floor(minutes / 60);
+  const when = event && (event.day === localDay() || minutes < 360
+    ? `In ${[hours && `${hours} h`, minutes % 60 && `${minutes % 60} min`].filter(Boolean).join(" ")}`
+    : `${showDay(event.day)}, ${showTime(event.start)}`);
+  return { done, late, event, when, left: Math.min(1, minutes / 360), list: [...Array(done).fill("done"), ...open.map((t) => (isLate(t) ? "late" : "open"))] };
 }
 const hello = () => { const n = new Date().getHours(); return n < 5 ? "Hello" : n < 12 ? "Good morning" : n < 18 ? "Good afternoon" : "Good evening"; };
 
@@ -370,8 +390,9 @@ function openSettings() {
   const body = h("div", { class: "in" });
   const flip = (key, title, about) => h("label", { class: "setting" }, h("span", {}, title, h("p", {}, about)), h("input", { id: `set-${key}`, type: "checkbox", checked: S.set[key], onchange: (e) => Store.settings({ [key]: e.target.checked }) }));
   const draw = () => body.replaceChildren(
-    flip("speak", "Read answers out loud", "The main agent speaks its answers. Press the head to stop it."),
-    flip("accounts", "Main agent may read my calendar and email", "It only looks, and only when you ask about them. It can't send or book anything."),
+    flip("speak", "Read answers out loud", "The main agent speaks its answers and the briefing. Press the head to stop it."),
+    flip("brief", "Daily briefing", "The first time you open Homebase each day. Press the head for one at any time."),
+    flip("accounts", "Main agent may read my calendar and email", "For the daily briefing, and when you ask about them. It only looks, and can't send or book anything."),
     h("div", { class: "setting" }, "Color", h("div", { class: "swatches" }, THEMES.map((t) => h("button", { type: "button", "data-theme": t, "aria-label": t, "aria-pressed": String(S.set.theme === t), onclick: () => Store.settings({ theme: t }) })))),
     h("div", { class: "setting" }, h("span", {}, "Conversation", h("p", {}, "Clears what you and the main agent said.")), btn("Clear", (e) => {
       if (e.target.textContent === "Clear") return void (e.target.textContent = "Clear it all?");

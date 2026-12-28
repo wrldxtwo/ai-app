@@ -31,6 +31,7 @@ function changed(what) {
     notice(S.saved ? "" : "You are not signed in to Claude here, so nothing you change is saved.");
     Agent.sweep();
     Spanish.tick();
+    Agent.morning();
   }
   if (["set", "start"].includes(what)) Look.dress();
   if (what !== "live") Look.show();
@@ -69,31 +70,27 @@ addEventListener("keydown", (e) => e.key === "Escape" && closeOver());
 /** The hologram and the round display it stands on. One of each, moved into Home when that is open. */
 const Look = (() => {
   const holo = h("canvas", { class: "holo" });
-  const ring = h("canvas", { class: "core" });
+  const ring = h("canvas", { class: "rings" });
   let head = null;
   try { head = makeHologram(holo); } catch (err) { console.warn("Hologram is off:", err); }
-  const core = makeCore(ring);
+  const rings = makeRings(ring);
   const showing = () => {
-    const data = coreData({ ...S, events: S.events ?? [], mainBusy: S.busy });
-    data.helpers = Object.keys(HELPERS).map((id) => {
-      const jobs = S.jobs.filter((j) => j.agent === id);
-      return jobs.some((j) => j.status === "running") ? "running" : jobs.at(-1)?.status === "failed" ? "trouble" : "";
-    });
-    core.set(data);
+    const { list, left } = reading();
+    rings.set({ tasks: list, left, working: S.busy || S.jobs.some((j) => j.status === "running") });
     if (state !== S.voice.state) head?.set((state = S.voice.state));
   };
   let state = "";
   return {
-    holo, core: ring, show: showing,
+    holo, ring, show: showing,
     dress() {
       if (!THEMES.includes(S.set.theme)) S.set.theme = "rain";
       document.documentElement.dataset.theme = S.set.theme;
-      core.dress();
+      rings.dress();
       head?.dress();
     },
-    level(n) { head?.level(n); core.level(n); },
-    appear: () => head?.appear(),
-    run: () => requestAnimationFrame(() => { head?.run(); core.draw(); }),
+    level(n) { head?.level(n); rings.level(n); },
+    appear() { head?.appear(); rings.appear(); },
+    run: () => requestAnimationFrame(() => { head?.run(); rings.wake(); }),
   };
 })();
 addEventListener("resize", Look.run);
@@ -129,11 +126,13 @@ setInterval(() => {
   if (document.hidden) return;
   Spanish.tick();
   Agent.sweep();
+  Agent.morning();
   changed("clock");
 }, 60e3);
 let left = 0;
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) return void (left = Date.now());
+  Agent.morning();
   if (Date.now() - left < 120e3) return;
   Accounts.load("events");
   Accounts.load("mail");

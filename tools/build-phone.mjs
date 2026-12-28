@@ -9,7 +9,7 @@ const out = path.join(root, "dist/phone");
 const from = (...p) => path.join(root, ...p);
 fs.rmSync(out, { recursive: true, force: true });
 fs.cpSync(from("phone"), out, { recursive: true });
-for (const f of ["core.js", "hologram.js", "head-mesh.js", "rain.js", "icons.js", "theme.css", "saira.woff2"]) fs.copyFileSync(from("ui", f), path.join(out, f));
+for (const f of ["hologram.js", "head-mesh.js", "rain.js", "icons.js", "theme.css", "saira.woff2"]) fs.copyFileSync(from("ui", f), path.join(out, f));
 fs.writeFileSync(path.join(out, "spanish-words.js"), fs.readFileSync(from("lib/spanish-words.js"), "utf8").replace("export const", "const"));
 const scene = fs.readFileSync(from("ui/scene.js"), "utf8");
 for (const k of ["sharp", "soft"]) fs.writeFileSync(path.join(out, `scene-${k}.jpg`), Buffer.from(new RegExp(`${k}: "data:image/jpeg;base64,([^"]+)`).exec(scene)[1], "base64"));

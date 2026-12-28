@@ -5,7 +5,7 @@ const S = {
   ready: false, saved: false, // loaded; and whether changes are really being kept
   tasks: [], chat: [], jobs: [], words: [], events: null, mail: null, eventsError: "", mailError: "",
   busy: false, live: "", error: "", voice: { state: "waiting" },
-  set: { theme: "rain", speak: true, accounts: false },
+  set: { theme: "rain", speak: true, accounts: false, brief: true, briefed: "" },
 };
 const LISTS = { tasks: "", chat: "/lists/chat", jobs: "/lists/jobs", words: "/lists/words", set: "/lists/settings" };
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
