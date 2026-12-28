@@ -31,22 +31,33 @@ function drawVoice() {
 /** The core is one object. It sits in the middle of Home, and glides to the foot of the rail on every other tab. */
 const $core = document.getElementById("core");
 const core = makeCore($core);
+/** One hologram for the whole session. Null when this computer can't draw it, and then the clock takes its place. */
+const $holo = document.createElement("canvas");
+$holo.className = "holo";
+$holo.setAttribute("aria-hidden", "true");
+const hologram = makeHologram($holo);
 let coreAt = null;
 let gliding = 0;
 
 function coreGoal() {
+  const beam = document.querySelector(".home .around .holo")?.getBoundingClientRect();
+  if (beam) {
+    // Laid flat under the hologram, with the beam rising from its middle.
+    const width = Math.min(beam.width * 0.8, beam.height * 0.9);
+    return { x: beam.x + (beam.width - width) / 2, y: beam.y + beam.height * 0.968 - width / 2, width, full: 1, tilt: 74 };
+  }
   const slot = document.querySelector(".home .around")?.getBoundingClientRect();
   if (slot) {
     const width = Math.min(slot.width, slot.height);
-    return { x: slot.x + (slot.width - width) / 2, y: slot.y + (slot.height - width) / 2, width, full: 1 };
+    return { x: slot.x + (slot.width - width) / 2, y: slot.y + (slot.height - width) / 2, width, full: 1, tilt: 0 };
   }
   const rail = document.getElementById("nav").getBoundingClientRect();
   const width = rail.width > 100 ? 124 : 0; // a narrow rail has no room for it; the voice line still shows the state
-  return { x: rail.x + (rail.width - width) / 2 + 3, y: rail.bottom - width - 30, width, full: 0 };
+  return { x: rail.x + (rail.width - width) / 2 + 3, y: rail.bottom - width - 30, width, full: 0, tilt: 0 };
 }
 function setCore(b) {
   coreAt = b;
-  Object.assign($core.style, { width: `${b.width}px`, height: `${b.width}px`, transform: `translate(${b.x}px, ${b.y}px)` });
+  Object.assign($core.style, { width: `${b.width}px`, height: `${b.width}px`, transform: `translate(${b.x}px, ${b.y}px) perspective(900px) rotateX(${b.tilt}deg)` });
   core.detail(b.full);
 }
 function placeCore(glide = false) {
@@ -58,7 +69,7 @@ function placeCore(glide = false) {
   const step = (now) => {
     const t = Math.max(0, Math.min(1, (now - began) / 520));
     const e = 1 - (1 - t) ** 4;
-    setCore(Object.fromEntries(["x", "y", "width", "full"].map((k) => [k, from[k] + (to[k] - from[k]) * e])));
+    setCore(Object.fromEntries(["x", "y", "width", "full", "tilt"].map((k) => [k, from[k] + (to[k] - from[k]) * e])));
     if (t < 1) gliding = requestAnimationFrame(step);
   };
   gliding = requestAnimationFrame(step);
@@ -68,6 +79,7 @@ function placeCore(glide = false) {
 function drawSpeech() {
   drawVoice();
   core.set(coreData(S));
+  hologram?.set(S.voice.state === "waiting" && S.mainBusy ? "thinking" : S.voice.state);
   const word = document.querySelector(".home .middle span");
   if (word) word.textContent = S.voice.on ? VOICE_WORDS[S.voice.state] : "";
 }

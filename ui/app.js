@@ -169,7 +169,7 @@ function composer(placeholder, send, label = "Send") {
 }
 
 const page = (title, lead, ...body) =>
-  h("div", { class: "page" }, h("header", {}, h("div", {}, h("h1", {}, title), lead && h("p", {}, lead))), ...body);
+  h("div", { class: "page" }, h("header", {}, h("div", {}, h("h1", {}, tabName(tab) ?? title), lead && h("p", {}, lead))), ...body);
 
 const jobsOf = (agent) => S.jobs.filter((j) => j.agent === agent).reverse();
 function agentStatus(agent) {
@@ -187,15 +187,17 @@ function needsKey() {
 
 // ---------- tabs ----------
 
-const TABS = [["home", "Home"], ["claude", "Claude"], ["tasks", "Tasks"], ["calendar", "Calendar"], ["email", "Email"], ["social", "Social"], ["videos", "Videos"], ["spanish", "Spanish"], ["research", "Research"], ["ideas", "App ideas"], ["money", "Money"], ["pc", "PC stats"], ["settings", "Settings"]];
+/** The tabs in the person's own order and with their names. A hidden tab still shows while it is open. */
+const tabList = () => S.design.tabs.filter((t) => !t.hidden || t.id === tab);
+const tabName = (id) => S.design.tabs.find((t) => t.id === id)?.name;
 
 const GAPS = ["tasks", "videos", "research", "pc"]; // each starts a new group in the rail
 function drawNav() {
   const had = $nav.contains(document.activeElement) ? [...$nav.children].indexOf(document.activeElement) : -1;
-  $nav.replaceChildren(...TABS.map(([id, name]) => {
+  $nav.replaceChildren(...tabList().map(({ id, name, page }) => {
     const st = S.agents.some((a) => a.id === id) ? agentStatus(id) : "";
     return h("button", { type: "button", class: GAPS.includes(id) ? "gap" : null, title: name, "aria-label": st ? `${name}: ${STATUS[st]}` : name, "aria-current": id === tab ? "page" : null, onclick: () => go(id) },
-      icon(id, 17), h("span", {}, name), st && h("span", { class: `dot ${st}` }));
+      icon(page ? "page" : id, 17), h("span", {}, name), st && h("span", { class: `dot ${st}` }));
   }));
   if (had >= 0) $nav.children[had]?.focus();
 }
@@ -205,14 +207,15 @@ document.getElementById("controls").append(...[["min", "Minimize"], ["max", "Max
 
 /** Opens a tab. Some tabs take a detail, such as which video to play. */
 function go(id, detail) {
-  if (!VIEWS[id]) return;
+  const view = VIEWS[id] ?? (S.design.pages.some((p) => p.id === id) ? viewPage : null);
+  if (!view) return;
   tab = id;
   call("tabShown", id);
   refresh = () => {};
   drawNav();
   $view.replaceChildren();
   $view.scrollTop = 0;
-  VIEWS[id](detail);
+  view(detail);
   Rain.draw();
   placeCore(true);
   showClaude();
@@ -223,10 +226,11 @@ function go(id, detail) {
 /** claude.ai is a separate page laid over this pane by the main process. It can't reach anything in Homebase. */
 let claudeProblem = null;
 function showClaude() {
+  const which = tab === "build" ? "project" : "claude";
   const box = document.getElementById("claude-page");
   if (!box || claudeProblem) return call("claudePage", null);
   const { x, y, width, height } = box.getBoundingClientRect();
-  call("claudePage", { x, y, width, height });
+  call("claudePage", { x, y, width, height }, which);
 }
 function viewClaude() {
   claudeProblem = null;
@@ -239,11 +243,11 @@ function viewClaude() {
 const viewAgain = () => go("claude");
 api.onClaudeProblem((text) => {
   claudeProblem = text;
-  if (tab !== "claude") return;
+  if (!document.getElementById("claude-page")) return;
   document.getElementById("claude-page").replaceChildren(h("div", { class: "notice" }, h("p", {}, text)));
   showClaude();
 });
-addEventListener("resize", () => tab === "claude" && showClaude());
+addEventListener("resize", () => showClaude());
 
 // ---------- home ----------
 
@@ -727,10 +731,13 @@ function viewMoney() {
   refresh();
 }
 
-const VIEWS = { home: viewHome, claude: viewClaude, tasks: viewTasks, calendar: viewCalendar, email: viewEmail, social: viewSocial, videos: viewVideos, spanish: viewSpanish, research: viewResearch, ideas: viewIdeas, money: viewMoney, pc: viewPc, settings: viewSettings };
+const VIEWS = { home: viewHome, claude: viewClaude, tasks: viewTasks, calendar: viewCalendar, email: viewEmail, social: viewSocial, videos: viewVideos, spanish: viewSpanish, research: viewResearch, ideas: viewIdeas, money: viewMoney, pc: viewPc, build: viewChange, settings: viewSettings };
 
 // ---------- start ----------
 
+const extra = new CSSStyleSheet(); // styling the person asked for, on top of the app's own
+document.adoptedStyleSheets = [extra];
+let styled = "";
 let dressed = "";
 function dress() {
   document.documentElement.dataset.theme = S.hud.theme;
@@ -738,9 +745,15 @@ function dress() {
   const tokyo = S.hud.scene === "tokyo" && rainWorks;
   document.body.classList.toggle("tokyo", tokyo);
   $rain.hidden = !tokyo;
-  if (dressed !== S.hud.theme) {
-    dressed = S.hud.theme;
+  wear(S.design.vars);
+  document.documentElement.style.setProperty("--zoom", S.design.textSize / 100);
+  if (styled !== S.design.css) extra.replaceSync((styled = S.design.css));
+  const look = JSON.stringify([S.hud.theme, S.design]);
+  if (dressed !== look) {
+    dressed = look;
+    placeCore();
     core.dress();
+    hologram?.dress();
   }
 }
 const $rain = document.getElementById("rain");
@@ -765,6 +778,7 @@ Rain.start($rain, panes, window.SCENE).then(rainReady);
 $rain.addEventListener("rainlost", () => rainReady(false));
 /** The sheet floats in from further away each time the panel opens. */
 const arrive = () => {
+  hologram?.appear();
   document.body.classList.remove("arrive");
   if (document.hidden) return;
   void document.body.offsetWidth; // restarts the animation
@@ -786,6 +800,7 @@ api.onState((s) => {
   drawSpeech();
   if (only) return;
   dress();
+  if (!tabName(tab)) return go("home"); // its page was just removed
   for (const j of S.jobs) if (j.status !== "running") delete live[j.id];
   drawNav();
   refresh();
@@ -801,7 +816,10 @@ api.onStats((p) => {
   PC = p;
   if (tab === "pc") refresh();
 });
-api.onLevel((n) => core.level(n));
+api.onLevel((n) => {
+  core.level(n);
+  hologram?.level(n);
+});
 api.onOpen((id, detail) => {
   if (detail?.stop) return document.querySelectorAll(".player video").forEach((v) => v.pause());
   if (id !== tab || detail) go(id, detail);
@@ -817,5 +835,5 @@ setInterval(() => {
   outline();
   drawSpeech();
   arrive();
-  go("home");
+  go(tabName(S.design.startTab) ? S.design.startTab : "home");
 })();

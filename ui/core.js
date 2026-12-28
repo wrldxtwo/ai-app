@@ -154,6 +154,12 @@ function makeCore(canvas) {
   };
 }
 
+/** Puts the person's own colors over the theme's, and takes off any that are gone. */
+const COLORS = ["--accent", "--glow", "--on-accent", "--second", "--bg", "--panel"];
+function wear(vars) {
+  for (const k of COLORS) vars[k] ? document.documentElement.style.setProperty(k, vars[k]) : document.documentElement.style.removeProperty(k);
+}
+
 /** What the core shows, read from the app's state. */
 function coreData(S) {
   const pad = (n) => String(n).padStart(2, "0");

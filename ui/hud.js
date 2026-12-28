@@ -2,11 +2,10 @@
 const api = window.homebase;
 const $hud = document.getElementById("hud");
 const C = 280; // center of the 560 by 560 drawing
-const SEGMENTS = [
-  ["claude", "Claude"], ["tasks", "Tasks"], ["calendar", "Calendar"], ["email", "Email"], ["social", "Social"], ["videos", "Videos"],
-  ["spanish", "Spanish"], ["research", "Research"], ["ideas", "App ideas"], ["money", "Money"], ["pc", "PC stats"],
-];
-const STEP = 360 / SEGMENTS.length;
+/** The ring has a segment for each tab that isn't hidden. Home is the middle, and Settings has its own button. */
+let SEGMENTS = [];
+let STEP = 30;
+const MOST = 14; // more than this and the names no longer fit
 let S = null;
 let pc = null;
 let mode = null;
@@ -121,12 +120,12 @@ function drawRing() {
     svg("circle", { class: "rim soft", cx: C, cy: C, r: 245 }), svg("circle", { class: "rim", cx: C, cy: C, r: 245 }));
   const cut = svg("clipPath", { id: "cut" }, ...SEGMENTS.map((_, i) => svg("path", { d: wedge(i * STEP, 122, 237, 9) })));
   const face = layer("face", defs(), cut, svg("g", { class: "scene", "clip-path": "url(#cut)" }, view(246)));
-  SEGMENTS.forEach(([id, name], i) => {
+  SEGMENTS.forEach(({ id, name, page }, i) => {
     const mid = i * STEP;
     const [x, y] = at(mid, 184);
     face.append(svg("g", { class: "seg", "data-id": id, tabindex: 0, role: "button", "aria-label": name, ...press(() => open(id)) },
       svg("path", { class: "tint", d: wedge(mid, 122, 237, 9) }), svg("path", { class: "shape", d: wedge(mid, 122, 237, 9) }),
-      svg("path", { class: "sheen", d: wedge(mid, 122, 237, 9) }), svg("path", { class: "lit", d: arc(236, mid - 12, mid + 12) }), icon(id, 29, [x, y - 19]), label("", x, y + 15, name), label("value", x, y + 31, "")));
+      svg("path", { class: "sheen", d: wedge(mid, 122, 237, 9) }), svg("path", { class: "lit", d: arc(236, mid - 12, mid + 12) }), icon(page ? "page" : id, 29, [x, y - 19]), label("", x, y + 15, name.length > 11 ? `${name.slice(0, 10)}…` : name), label("value", x, y + 31, "")));
   });
   const front = layer("front");
   front.append(svg("g", { class: "core", tabindex: 0, role: "button", "aria-label": "Home, talk to the main agent", ...press(() => (open("home"), S.voice.on && api.call("voiceTalk"))) },
@@ -156,11 +155,15 @@ function update() {
   if (!S) return;
   document.documentElement.dataset.theme = S.hud.theme;
   document.documentElement.style.setProperty("--solid", `${100 - S.hud.glass}%`);
-  if (mode !== S.hud.mode) {
+  wear(S.design.vars);
+  const tabs = S.design.tabs.filter((t) => !t.hidden && !["home", "settings"].includes(t.id)).slice(0, MOST);
+  if (mode !== S.hud.mode || JSON.stringify(tabs) !== JSON.stringify(SEGMENTS)) {
     mode = S.hud.mode;
+    SEGMENTS = tabs;
+    STEP = 360 / Math.max(3, tabs.length);
     (mode === "orb" ? drawOrb : drawRing)();
   }
-  const look = `${S.hud.theme} ${mode}`;
+  const look = JSON.stringify([S.hud.theme, S.design.vars, mode]);
   if (dressed !== look) {
     dressed = look;
     core.dress();

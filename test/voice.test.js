@@ -5,35 +5,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { Commands, closest, dueIn } from "../lib/commands.js";
+import { closest, dueIn } from "../lib/commands.js";
 import { forSpeech } from "../lib/speech-text.js";
 import { bunzip, untar } from "../lib/unpack.js";
 import { Voice, called } from "../lib/voice.js";
 import { VoicePack } from "../lib/voice-pack.js";
+import { NOW, rig } from "./rig.js";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "homebase-"));
-const NOW = new Date(2026, 11, 28, 9, 30); // a Monday
-
-function rig() {
-  const did = [];
-  const task = (id, text, due = null) => ({ id, text, due, done: false });
-  const hub = {
-    tasks: [task("a", "Call the landlord", "2026-12-20"), task("b", "Post Nine Towns episode 1", "2026-12-28")],
-    jobs: [], settings: {},
-    addTask(text, due) { const t = task(`t${this.tasks.length}`, text, due); this.tasks.push(t); return t; },
-    updateTask(id, patch) { Object.assign(this.tasks.find((t) => t.id === id), patch); },
-    removeTask(id) { this.tasks = this.tasks.filter((t) => t.id !== id); },
-    send: (t, o) => did.push(["send", t, o.voice]),
-    askAgent: (a, t) => did.push(["ask", a, t]),
-    moneyView: () => ({ month: "2026-12", spent: 412.4 }),
-  };
-  const words = [{ es: "Gracias", en: "Thank you", example: "Gracias por todo.", exampleEn: "Thanks for everything.", known: false }, { es: "el agua", en: "water", example: "Quiero agua.", exampleEn: "I want water.", known: false }];
-  const spanish = { view: () => ({ words }), setKnown: (es, known) => { words.find((w) => w.es === es).known = known; }, more: async () => {} };
-  const start = +new Date(2026, 11, 28, 14, 30);
-  const accounts = { events: () => [{ day: "2026-12-28", title: "Dentist", start, end: start + 36e5 }], view: () => ({ calendars: [{}], mail: [{ messages: [{ unread: true, at: 1, from: "Mia", subject: "Lunch" }] }] }) };
-  const c = new Commands({ hub, spanish, accounts, now: () => NOW, videos: () => [{ id: "v1", name: "mail-from-tomorrow-small" }, { id: "v2", name: "inthistown-ep1" }], pc: () => ({ cpu: 12, ram: { used: 4, total: 16 }, disk: null }), show: (...a) => did.push(["show", ...a]), app: (...a) => did.push(["app", ...a]) });
-  return { c, hub, did, words };
-}
 
 test("the wake word is found at the start or end, and only there", () => {
   assert.deepEqual(called("Hey Jarvis, open my tasks.", "jarvis"), { rest: "open my tasks.", at: "start" });
@@ -54,15 +33,14 @@ test("commands do what was asked", async () => {
   const cases = [
     ["Open my calendar.", /Dentist at 2:30 PM/, ["show", "calendar"]],
     ["opened my calendar.", /Dentist at 2:30 PM/, ["show", "calendar"]],
-    ["Can you show me the Spanish tab, please?", "", ["show", "spanish"]],
+    ["Can you show me the Spanish tab, please?", "Here's Spanish.", ["show", "spanish"]],
     ["What time is it?", "It's 9:30 AM.", null],
     ["What's the time?", "It's 9:30 AM.", null],
     ["What's on my list?", /2 open tasks, 1 of them late\. Call the landlord and Post Nine Towns/, ["show", "tasks"]],
     ["Any new emails?", /1 unread email\. The newest is from Mia/, ["show", "email"]],
     ["Play Mail From Tomorrow.", "", ["show", "videos", { play: "v1" }]],
     ["Research the best heat pumps for a small house.", /looking into the best heat pumps/, ["ask", "research", "The best heat pumps for a small house"]],
-    ["Change the color to purple", "Purple.", ["app", "theme", "violet"]],
-    ["Hide the panel", "", ["app", "hide"]],
+    ["Hide the panel", "I'll be right here.", ["app", "hide"]],
     ["Stop listening.", "", ["app", "mute"]],
     ["How's my computer doing?", /12 percent, memory at 25 percent/, ["show", "pc"]],
     ["How much have I spent this month?", "412 dollars in December.", ["show", "money"]],
