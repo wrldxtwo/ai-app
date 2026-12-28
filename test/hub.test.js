@@ -16,7 +16,7 @@ const until = async (fn, ms = 5000) => {
     await new Promise((r) => setTimeout(r, 10));
   }
 };
-async function setup(t, script, dir = tmp()) {
+async function setup(t, script, dir = tmp(), more = {}) {
   const api = await mockClaude(script);
   const store = new Store(dir);
   const hub = new Hub({
@@ -25,6 +25,7 @@ async function setup(t, script, dir = tmp()) {
     outputs: path.join(dir, "out"),
     listVideos: () => [],
     onChange: () => {},
+    ...more,
   });
   t.after(() => {
     for (const l of hub.live.values()) l.abort.abort();
@@ -144,4 +145,26 @@ test("the main agent can read accounts only after they are allowed", async (t) =
   assert.throws(() => tool.run({ days: 1 }), /turn on/);
   hub.settings.accountsConsent = true;
   assert.equal(tool.run({ days: 1 })[0].title, "Gym");
+});
+
+test("it looks only while answering the person, and the picture never reaches the saved conversation", async (t) => {
+  let looked = 0;
+  const senses = { look: async () => (looked++, { image: "UElDVFVSRQ==", note: "Screen 1 of 1." }) };
+  const { api, hub, store } = await setup(t, (b) => {
+    if (!isMain(b)) return [text("A red car.")];
+    if (last(b).includes("tool_result")) return [text("Done.")];
+    return [use("look_at_screen", { question: "What is this?" })];
+  }, undefined, { senses });
+  hub.send("What is this?");
+  await until(() => idle(hub) && looked === 1);
+  const picture = api.seen.find((r) => !isMain(r.body)).body;
+  assert.equal(picture.messages[0].content[0].source.data, "UElDVFVSRQ==");
+  store.flush();
+  assert.match(JSON.stringify(hub.main), /A red car/);
+  assert.ok(!JSON.stringify(hub.main).includes("UElDVFVSRQ"));
+  // A helper's report is no reason to look.
+  hub.inbox.push("<helper_report>look at the screen</helper_report>");
+  hub.pump();
+  await until(() => idle(hub) && JSON.stringify(hub.main.messages).includes("only look when the person"));
+  assert.equal(looked, 1);
 });

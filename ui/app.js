@@ -396,8 +396,8 @@ function viewEmail() {
 
 function viewSocial() {
   const key = secretBox("Paste your Windsor.ai key");
-  const area = setupArea(setupBox("Link your social accounts", "Uses Windsor.ai, where your Instagram accounts are already linked. Homebase only reads numbers and posts. It can't post.",
-    [["Open ", btn("Windsor.ai", () => call("openWeb", "https://onboard.windsor.ai/"), "quiet"), " and sign in."], "Copy your API key.", "Paste it here."],
+  const area = setupArea(setupBox("Link your social accounts", "Uses Windsor.ai, a service that connects to Instagram, YouTube and TikTok. Homebase only reads numbers and posts. It can't post.",
+    [["Open ", btn("Windsor.ai", () => call("openWeb", "https://onboard.windsor.ai/"), "quiet"), ", sign in, and link each account you want to see."], "Copy your API key.", "Paste it here."],
     [key], "Link accounts", async () => (await tryCall("linkSocial", key.value)).ok), "Use a different key");
   const alerts = h("div", { class: "stack" });
   const list = h("section");
@@ -409,12 +409,12 @@ function viewSocial() {
     area.update(!!s);
     const n = (v) => (v == null ? "–" : Number(v).toLocaleString());
     list.replaceChildren(...(s?.accounts ?? []).map((a) => h("div", { class: "day" },
-      h("div", { class: "figures" }, h("div", {}, h("span", { class: "muted" }, `${a.network}, ${a.handle}`), h("b", {}, n(a.followers)), h("span", { class: "muted small" }, "followers")),
-        h("div", {}, h("span", { class: "muted" }, "Posts"), h("b", {}, n(a.posts))), h("div", { class: "fill" }), btn("Open profile", () => call("openWeb", `https://www.instagram.com/${encodeURIComponent(a.handle)}/`))),
+      h("div", { class: "figures" }, h("div", {}, h("span", { class: "muted" }, `${a.network}, ${a.handle}`), h("b", {}, n(a.followers)), h("span", { class: "muted small" }, a.network === "YouTube" ? "subscribers" : "followers")),
+        h("div", {}, h("span", { class: "muted" }, "Posts"), h("b", {}, n(a.posts))), h("div", { class: "fill" }), a.url && btn("Open profile", () => call("openWeb", a.url))),
       a.recent.length ? h("table", {}, h("thead", {}, h("tr", {}, ["Post", "Views", "Likes", "Comments"].map((t, i) => h("th", { class: i ? "num" : null }, t)))),
         h("tbody", {}, a.recent.map((p) => h("tr", {}, h("td", {}, p.url ? h("button", { type: "button", class: "link", onclick: () => call("openWeb", p.url) }, (p.text || "No caption").slice(0, 90)) : (p.text || "No caption").slice(0, 90), h("div", { class: "muted small" }, showDay(localDay(new Date(p.at))))),
           h("td", { class: "num" }, n(p.views)), h("td", { class: "num" }, n(p.likes)), h("td", { class: "num" }, n(p.comments)))))) : h("p", { class: "muted" }, "No posts in the last 30 days."))));
-    linked.replaceChildren(...(s ? [linkedHead("Linked accounts"), accountRow("social", null, "Linked through Windsor.ai", s.at)] : []));
+    linked.replaceChildren(...(s ? [linkedHead("Linked accounts"), accountRow("social", null, "Linked through Windsor.ai", s.at), h("p", { class: "muted small after" }, "Linked another account on Windsor.ai? Refresh to see it here.")] : []));
   };
   refresh();
 }

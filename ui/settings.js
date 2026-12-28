@@ -15,10 +15,11 @@ const SAY = [
   ["Research heat pumps", "starts the helper"],
   ["How's my computer?", "reads the stats"],
   ["Hide, or open the ring", "moves Homebase out of the way or back"],
+  ["Look at my screen", "tells you about what's on it, once you allow that below"],
   ["Stop", "ends whatever it's saying"],
 ];
 
-function viewSettings() {
+function viewSettings(detail) {
   const key = h("input", { type: "password", placeholder: "Paste your API key", "aria-label": "Claude API key" });
   const save = btn("Save key", async () => {
     save.disabled = true;
@@ -76,6 +77,16 @@ function viewSettings() {
       h("select", { "aria-label": "Wake word", onchange: (e) => call("voiceSet", { name: e.target.value }) }, v.names.map((n) => h("option", { value: n, selected: n === v.name }, capital(n))))),
     h("ul", { class: "say" }, SAY.map(([say, does]) => h("li", {}, h("b", {}, `“${say}”`), ` ${does}`))));
 
+  const senseRows = (v, s) => {
+    const allow = (k, name) => check(name, s[k], (on) => call("sensesSet", { [k]: on }));
+    return section("Eyes and ears",
+      s.problem && h("div", { class: "notice warn after" }, h("p", {}, s.problem)),
+      h("p", { class: "muted small after" }, "All off until you turn them on. Homebase can look and listen, but it can't click or type for you. Looking needs a Claude API key and is billed to it."),
+      row("Look at my screen", "Takes one picture when you ask about your screen. Everything visible in it is sent to Claude, so close anything private first. The picture isn't saved.", allow("screen", "Look at my screen")),
+      row("Look through my camera", "Takes one picture when you ask, then turns the camera off again. It's sent to Claude and isn't saved.", allow("camera", "Look through my camera")),
+      row("Hear what my computer plays", `Turns videos, music and calls into words on this computer, keeps the last 15 minutes in memory, and never saves them. The words go to Claude only when you ask about them. Tell people on a call before you use this.${v.toListen ? ` Turning this on downloads ${megabytes(v.toListen)} once.` : ""}`, allow("sound", "Hear what my computer plays")));
+  };
+
   const agentRows = () => section("Agents",
     S.hasKey
       ? row("Claude API key", "Saved and encrypted by Windows for your account.", confirmBtn("Remove key", "Remove the key?", () => call("forgetKey")))
@@ -110,13 +121,15 @@ function viewSettings() {
     const at = document.activeElement;
     if (body.contains(at) && (at === key || at === pageName || at.type === "range")) return;
     // Rebuilding would close an open menu, so it happens only when something shown here changed.
-    const now = JSON.stringify([S.design, S.settings, S.hud, S.hasKey, S.opensAtStartup, { ...S.voice, state: 0, heard: 0, progress: 0 }]);
+    const now = JSON.stringify([{ ...S.senses, using: 0 }, S.design, S.settings, S.hud, S.hasKey, S.opensAtStartup, { ...S.voice, state: 0, heard: 0, progress: 0 }]);
     if (now === drawn) return;
     drawn = now;
     const top = $view.scrollTop;
-    body.replaceChildren(changeRows(S.design), voiceRows(S.voice), agentRows(), lookRows(S.hud), tabRows(S.design), ringRows(),
+    body.replaceChildren(changeRows(S.design), voiceRows(S.voice), senseRows(S.voice, S.senses), agentRows(), lookRows(S.hud), tabRows(S.design), ringRows(),
       h("p", { class: "muted small after" }, `Version ${S.version}. Closing the window keeps your helpers working. To quit, right-click the ring or orb.`));
     $view.scrollTop = top;
   };
   refresh();
+  const title = { voice: "Voice", senses: "Eyes and ears" }[detail?.at];
+  if (title) [...body.querySelectorAll("h2")].find((x) => x.textContent === title).scrollIntoView();
 }

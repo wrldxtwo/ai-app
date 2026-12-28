@@ -58,7 +58,14 @@ function viewHome() {
       ["What should I do first today?", "Look into something I came across today", "Give me ideas to improve this app"], write)
     : h("div", { class: "starter" }, needsKey()));
   const write = composer("Ask for anything", async (text) => (await tryCall("send", text)).ok);
-  $view.append(h("div", { class: "home" }, h("div", { class: "side" }, around, today), h("div", { class: "talk" }, top, chat.el), h("div", { class: "command" }, write)));
+  // Asks about what is in front of the person: with their own question if they typed one.
+  const look = (kind, name) => h("button", { type: "button", class: "btn quiet look", title: name, "aria-label": name, onclick: async () => {
+    if (!S.senses[kind]) return go("settings", { at: "senses" });
+    const box = write.querySelector("textarea");
+    const said = box.value.trim();
+    if ((await tryCall("send", said ? `${name} and answer this: ${said}` : `${name} and tell me what you see.`)).ok) box.value = "";
+  } }, icon(kind, 20));
+  $view.append(h("div", { class: "home" }, h("div", { class: "side" }, around, today), h("div", { class: "talk" }, top, chat.el), h("div", { class: "command looks" }, write, look("screen", "Look at my screen"), look("camera", "Look through my camera"))));
 
   const fact = (el, big, small, warn = false) => {
     el.replaceChildren(h("b", {}, big), small);

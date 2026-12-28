@@ -1,7 +1,7 @@
 {
   "name": "homebase",
   "productName": "Homebase",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "Opens with your computer: tasks, videos, and a main agent that runs background helpers.",
   "author": "Anthony",
   "private": true,

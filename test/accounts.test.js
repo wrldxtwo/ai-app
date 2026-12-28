@@ -102,15 +102,28 @@ test("email: inbox is opened read-only, newest first, and messages come back as 
 
 test("social: reads each account, ignores empty rows, and never repeats the key in an error", async () => {
   // Same shape as the real reply on 27 December 2026.
-  const reply = (url) => Response.json({ data: url.includes("followers_count")
+  const reply = (url) => (!url.includes("/instagram?") ? Response.json({ error: "none", code: "user_error" }, { status: 400 }) : Response.json({ data: url.includes("followers_count")
     ? [{ account_name: "one", followers_count: 468, media_count: 1 }, { account_name: "two", followers_count: 694, media_count: 15 }]
-    : [{ account_name: "one", media_id: null }, { account_name: "two", media_id: "9", timestamp: "2026-12-20T10:00:00", media_caption: "Car", media_permalink: "https://www.instagram.com/p/x/", media_like_count: 5, media_views: 80 }] });
+    : [{ account_name: "one", media_id: null }, { account_name: "two", media_id: "9", timestamp: "2026-12-20T10:00:00", media_caption: "Car", media_permalink: "https://www.instagram.com/p/x/", media_like_count: 5, media_views: 80 }] }));
   const got = await fetchSocial("KEY", async (u) => reply(u));
   assert.deepEqual(got.map((a) => [a.handle, a.followers, a.recent.length]), [["one", 468, 0], ["two", 694, 1]]);
   assert.equal(got[1].recent[0].views, 80);
   const bad = fetchSocial("KEY", async () => Response.json({ error: "bad KEY", code: "user_error" }, { status: 400 }));
   await assert.rejects(bad, (e) => /did not accept/.test(e.message) && !e.message.includes("KEY"));
   await assert.rejects(fetchSocial("KEY", async () => Response.json({ data: [{ account_name: "Upgrade your plan" }] })), /run out/);
+});
+
+test("social: YouTube and TikTok sit next to Instagram, once each, with safe links", async () => {
+  const rows = {
+    youtube: [[{ account_name: "Chan", subscriber_count: "12", video_count: 3 }, { account_name: "Chan", subscriber_count: "12", video_count: 3 }], [{ account_name: "Chan", video: "v", published_at: "2026-12-20", video_title: "Ep 1", videourl: "https://www.youtube.com/watch?v=v", video_view_count: 90 }, { account_name: "Chan", video: "v" }]],
+    tiktok_organic: [[{ account_name: "Tok", username: "tok", total_followers_count: 7, videos_count: 1 }], [{ account_name: "Tok", video_id: "t", video_create_datetime: "2026-12-21T10:00:00", video_share_url: "https://evil.example/x" }]],
+  };
+  const got = await fetchSocial("KEY", async (u) => {
+    const [id] = new URL(u).pathname.slice(1).split("/");
+    if (!rows[id]) return Response.json({ code: "user_error" }, { status: 400 });
+    return Response.json({ data: rows[id][/subscriber_count|total_followers/.test(u) ? 0 : 1] });
+  });
+  assert.deepEqual(got.map((a) => [a.network, a.followers, a.url, a.recent.length, a.recent[0].url]), [["YouTube", 12, null, 1, "https://www.youtube.com/watch?v=v"], ["TikTok", 7, "https://www.tiktok.com/@tok", 1, null]]);
 });
 
 test("accounts: a bad login is not kept, passwords stay out of saved data, and removing forgets them", async () => {

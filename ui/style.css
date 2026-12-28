@@ -50,6 +50,8 @@ p { margin: 0; }
 #controls button:hover { color: var(--text); background: var(--raised); }
 #voice { display: flex; align-items: center; gap: 12px; min-width: 0; font-family: var(--display); color: var(--muted); }
 #voice button { width: 38px; height: 38px; flex: none; display: grid; place-items: center; padding: 0; background: none; border: 1px solid var(--line); border-radius: 50%; color: var(--accent); }
+#voice .ear { width: 30px; height: 30px; border-color: var(--second); color: var(--second); }
+#voice .ear[hidden] { display: none; }
 #voice button:hover { border-color: var(--accent); }
 #voice .words { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #voice:is(.listening, .hearing) button { background: var(--accent); color: var(--on-accent); }
@@ -145,6 +147,9 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; m
 .composer { display: flex; gap: 10px; align-items: flex-end; }
 .home .command { grid-column: 1 / -1; margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
 .command .composer { align-items: center; }
+.looks { display: flex; align-items: center; gap: 6px; }
+.looks .composer { flex: 1; }
+.look { padding: 8px; color: var(--accent); }
 .command textarea { background: none; border: 0; padding: 4px 0; font: 300 20px/1.4 var(--display); }
 .command textarea:focus-visible { outline: 0; }
 .command:focus-within { border-color: var(--accent); }

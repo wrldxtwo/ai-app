@@ -13,6 +13,8 @@ contextBridge.exposeInMainWorld("homebase", {
   onOpen: (fn) => ipcRenderer.on("open-tab", (_e, tab, detail) => fn(tab, detail)),
   // Sound. Only the ring's window uses the microphone and the speakers.
   mic: (samples) => ipcRenderer.send("mic", samples),
+  pcSound: (samples) => ipcRenderer.send("pc-sound", samples),
+  onPhoto: (fn) => ipcRenderer.on("photo", (_e, id) => fn(id)),
   level: (n) => ipcRenderer.send("level", n),
   onLevel: (fn) => ipcRenderer.on("level", (_e, n) => fn(n)),
   onAudio: (fn) => ipcRenderer.on("audio", (_e, a) => fn(a)),

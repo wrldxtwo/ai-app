@@ -1,4 +1,4 @@
-import { app, BrowserWindow, WebContentsView, Menu, Notification, Tray, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, protocol, safeStorage, screen, session, shell, utilityProcess } from "electron";
+import { app, BrowserWindow, desktopCapturer, WebContentsView, Menu, Notification, Tray, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, protocol, safeStorage, screen, session, shell, utilityProcess } from "electron";
 import Anthropic from "@anthropic-ai/sdk";
 import fs from "node:fs";
 import path from "node:path";
@@ -14,6 +14,7 @@ import { HUD_DEFAULTS, THEMES, clampSize, place, placePanel, stretch } from "./l
 import { GLASS_CSS, glass } from "./lib/claude-look.js";
 import { Commands } from "./lib/commands.js";
 import { Design } from "./lib/design.js";
+import { Senses } from "./lib/senses.js";
 import { NAMES, Voice } from "./lib/voice.js";
 import { DEFAULT_SPANISH, ENGLISH, TALK, VOICES, VoicePack } from "./lib/voice-pack.js";
 import { BANK_SITE, claimSetupCode } from "./lib/bank.js";
@@ -33,7 +34,7 @@ let beforeFill = null; // panel bounds to go back to after filling the screen
 let stats;
 let tray = null;
 let hub, store, videos, spanish, accounts, design;
-let pack, voice, commands;
+let pack, voice, commands, senses;
 let pcNow = null; // latest reading of this computer
 let quitting = false;
 let pushTimer = null;
@@ -109,6 +110,7 @@ function fullState() {
     videoFolders: videoFolders(),
     voice: voiceView(),
     design: design.view(),
+    senses: senses.view(),
     project: projectUrl(),
     version: app.getVersion(),
     hud: { ...hudSettings(), mode: hudMode, openTab: win?.isVisible() ? openTab : null, themes: THEMES },
@@ -309,6 +311,21 @@ const actions = {
     voice.say([{ lang: "es", text: String(text).slice(0, 400), speed: slow ? 0.6 : 0.9 }]);
   },
 
+  sensesSet: (patch) => {
+    senses.set(patch);
+    return tuneIn();
+  },
+  photo: (id, url) => photos.get(id)?.(typeof url === "string" ? url : null),
+  pcSoundOpen: (on) => {
+    senses.hearing = !!on && senses.allowed("sound");
+    if (!on && senses.allowed("sound")) {
+      senses.set({ sound: false });
+      senses.problem = "Homebase could not listen to this computer's sound. Check that a speaker or headphones are connected, then turn it on again.";
+      tuneIn();
+    }
+    pushState();
+  },
+
   moreSpanish: () => spanish.more(),
   spanishKnown: (es, known) => spanish.setKnown(es, !!known),
   spanishSettings: (s) => spanish.configure(s),
@@ -381,6 +398,7 @@ const voiceView = () => ({
   aloud: voiceSettings().aloud,
   voices: VOICES.filter((v) => v.lang === "es").map((v) => ({ id: v.id, name: v.name, size: v.size, here: pack.has(v.id) })),
   toGet: pack.size([...TALK, voiceSettings().spanish]),
+  toListen: pack.size(TALK),
   progress: pack.progress,
   starting: turningOn,
   problem: voiceProblem,
@@ -391,6 +409,10 @@ function startEngine() {
   if (engine) return engine;
   const p = utilityProcess.fork(path.join(here, "voice-worker.js"), [], { serviceName: "Homebase voice" });
   p.on("message", (m) => {
+    if (m.source === "pc") {
+      if (m.type === "heard") senses.heard(m.text);
+      return;
+    }
     if (m.type === "speech") voice.speech(m.on);
     if (m.type === "heard") voice.hear(m.text);
     if (m.type === "audio") voice.audio(m);
@@ -406,6 +428,12 @@ function startEngine() {
     engine = null;
     opened?.reject(new Error("Voice stopped unexpectedly. Turn it on again."));
     if (quitting) return;
+    if (senses.allowed("sound")) {
+      senses.set({ sound: false });
+      senses.hearing = false;
+      senses.problem = "Listening to the computer stopped unexpectedly. Turn it on again.";
+      tuneIn();
+    }
     voice.hush();
     if (voice.on) {
       changeVoice({ on: false });
@@ -459,7 +487,7 @@ async function turnVoiceOn() {
     if (!voiceSettings().on) return; // turned off again while downloading
     await new Promise((resolve, reject) => {
       opened = { resolve, reject };
-      startEngine().postMessage({ type: "open", dir: pack.dir, reply: "open" });
+      startEngine().postMessage({ type: "open", dir: pack.dir, source: "mic", reply: "open" });
     });
     if (!voiceSettings().on) return;
     voice.start(voiceSettings().name);
@@ -477,12 +505,79 @@ async function turnVoiceOn() {
 function turnVoiceOff() {
   globalShortcut.unregister(TALK_KEYS);
   voice.stop();
-  engine?.postMessage({ type: "close" });
+  engine?.postMessage({ type: "close", source: "mic" });
 }
+
+// ---------- eyes and ears ----------
+
+const photos = new Map(); // camera pictures being waited for
+let photoCount = 0;
+
+/** One picture of one screen. Homebase's own windows are hidden from it, unless the question is about them. */
+async function takeScreen({ screen: which, homebase } = {}) {
+  const displays = screen.getAllDisplays();
+  const at = which ? displays[which - 1] : screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  if (!at) throw new Error(`There ${displays.length === 1 ? "is 1 screen" : `are ${displays.length} screens`}.`);
+  const own = homebase ? [] : [win, hud].filter((w) => w?.isVisible());
+  for (const w of own) w.setContentProtection(true);
+  try {
+    if (own.length) await new Promise((r) => setTimeout(r, 200));
+    const big = Math.max(at.size.width, at.size.height) * at.scaleFactor;
+    const shrink = Math.min(1, 1920 / big) * at.scaleFactor;
+    const thumbnailSize = { width: Math.round(at.size.width * shrink), height: Math.round(at.size.height * shrink) };
+    const sources = await desktopCapturer.getSources({ types: ["screen"], thumbnailSize });
+    const source = sources.find((s) => s.display_id === String(at.id)) ?? sources[displays.indexOf(at)] ?? sources[0];
+    if (!source || source.thumbnail.isEmpty()) throw new Error("Windows did not hand over a picture of the screen.");
+    return {
+      image: source.thumbnail.toJPEG(85).toString("base64"),
+      note: `The person's screen ${displays.indexOf(at) + 1} of ${displays.length}.${homebase ? "" : " Homebase's own windows are left out."}`,
+    };
+  } finally {
+    for (const w of own) if (!w.isDestroyed()) w.setContentProtection(false);
+  }
+}
+
+async function takePhoto() {
+  const id = ++photoCount;
+  const url = await new Promise((resolve) => {
+    photos.set(id, resolve);
+    setTimeout(() => resolve(null), 15e3);
+    hud.webContents.send("photo", id);
+  });
+  photos.delete(id);
+  if (!url?.startsWith("data:image/jpeg;base64,")) throw new Error("The camera could not be used. Plug one in, close other apps that use it, or allow it in Windows under Settings, Privacy & security, Camera.");
+  return { image: url.slice(url.indexOf(",") + 1), note: "A picture from the person's webcam." };
+}
+
+/** Opens or closes the computer's sound to match the setting. Needs the same parts as voice, but not the microphone. */
+async function tuneIn() {
+  if (!senses.allowed("sound")) {
+    senses.hearing = false;
+    engine?.postMessage({ type: "close", source: "pc" });
+    return pcSound(false);
+  }
+  try {
+    await pack.ensure(TALK);
+    if (!senses.allowed("sound")) return;
+    startEngine().postMessage({ type: "open", dir: pack.dir, source: "pc" });
+    await pcSound(true);
+  } catch (err) {
+    senses.set({ sound: false });
+    senses.problem = err.message;
+    pushState();
+  }
+}
+/** Chromium only opens the computer's sound in answer to a click, which the switch in Settings was, in another window. */
+const pcSound = (on) => hud?.webContents.executeJavaScript(`Sight.listen(${on})`, true);
 
 /** What a spoken command may do to the windows. */
 function appCommand(what) {
   if (what === "mute") changeVoice({ on: false });
+  if (what === "eyes") senses.set({ screen: false, camera: false });
+  if (what === "ears") {
+    senses.set({ sound: false });
+    tuneIn();
+  }
   if (what === "hide") {
     win.hide();
     setHudMode("orb");
@@ -495,7 +590,11 @@ function appCommand(what) {
 }
 
 ipcMain.on("mic", (e, samples) => {
-  if (e.sender === hud?.webContents && voice?.on && samples instanceof Float32Array) engine?.postMessage({ type: "hear", samples });
+  if (e.sender === hud?.webContents && voice?.on && samples instanceof Float32Array) engine?.postMessage({ type: "hear", source: "mic", samples });
+});
+ipcMain.on("pc-sound", (e, samples) => {
+  // Its own voice comes out of the same speakers, so nothing is taken in while it talks.
+  if (e.sender === hud?.webContents && senses?.hearing && voice.state !== "speaking" && samples instanceof Float32Array) engine?.postMessage({ type: "hear", source: "pc", samples });
 });
 ipcMain.on("level", (e, n) => {
   if (e.sender === hud?.webContents && win?.isVisible()) win.webContents.send("level", Number(n) || 0);
@@ -799,9 +898,11 @@ function start() {
   videos = new VideoLibrary();
   accounts = new Accounts({ store, secrets: { get: secret, set: setSecret }, onChange: pushState });
   design = new Design({ settings: () => hub.settings, changed: () => hub.changed(), look: hudSettings, setLook: changeHud });
+  senses = new Senses({ settings: () => hub.settings, changed: () => hub.changed(), onChange: pushState, screen: takeScreen, camera: takePhoto });
   hub = new Hub({
     store,
     design,
+    senses,
     styles: () => ["theme.css", "style.css"].map((f) => fs.readFileSync(path.join(here, "ui", f), "utf8")).join("\n"),
     accounts,
     getClient,
@@ -835,7 +936,13 @@ function start() {
     voiceFor,
     onChange: pushState,
   });
-  session.defaultSession.setPermissionRequestHandler((wc, permission, done) => done(permission === "fullscreen" || (permission === "media" && wc === hud?.webContents)));
+  session.defaultSession.setPermissionRequestHandler((wc, permission, done) => done(permission === "fullscreen" || (["media", "display-capture"].includes(permission) && wc === hud?.webContents)));
+  // Only the ring's window may open the computer's sound, and only while it is switched on.
+  session.defaultSession.setDisplayMediaRequestHandler(async (req, done) => {
+    if (req.frame !== hud?.webContents.mainFrame || !senses.allowed("sound")) return done({});
+    const [video] = await desktopCapturer.getSources({ types: ["screen"], thumbnailSize: { width: 0, height: 0 } });
+    done(video ? { video, audio: "loopback" } : {});
+  });
   if (!hub.settings.startupSet && app.isPackaged) {
     setStartup(true);
     hub.settings.startupSet = true;
@@ -849,6 +956,7 @@ function start() {
   stats.start();
   createWindow();
   createHud();
+  if (senses.allowed("sound")) hud.webContents.once("did-finish-load", tuneIn);
   if (voiceSettings().on)
     turnVoiceOn().then(() => {
       if (!voice.on || !voiceSettings().greet) return;

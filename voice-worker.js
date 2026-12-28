@@ -10,49 +10,51 @@ const WINDOW = 512; // samples the speech detector takes at a time
 const RATE = 16000;
 
 const voices = new Map();
-let ears = null;
-let rest = new Float32Array(0);
-let speaking = false;
+let words = null; // turns speech into text, shared by everything listened to
+const ears = new Map(); // "mic" or "pc" -> { vad, rest, speaking }
 
-function openEars(dir) {
+function openEars(dir, source) {
   const { Vad, OfflineRecognizer } = sherpa();
   const at = (...p) => path.join(dir, ...p);
-  ears = {
+  ears.set(source, {
+    rest: new Float32Array(0),
+    speaking: false,
     vad: new Vad({
       sileroVad: { model: at("vad", "silero_vad.onnx"), threshold: 0.5, minSilenceDuration: 0.55, minSpeechDuration: 0.25, windowSize: WINDOW, maxSpeechDuration: 14 },
       sampleRate: RATE, numThreads: 1, debug: false,
     }, 30),
-    words: new OfflineRecognizer({
-      featConfig: { sampleRate: RATE, featureDim: 80 },
-      modelConfig: {
-        moonshine: { encoder: at("listen", "encoder_model.ort"), mergedDecoder: at("listen", "decoder_model_merged.ort") },
-        tokens: at("listen", "tokens.txt"), numThreads: 2, provider: "cpu", debug: false,
-      },
-    }),
-  };
+  });
+  words ??= new OfflineRecognizer({
+    featConfig: { sampleRate: RATE, featureDim: 80 },
+    modelConfig: {
+      moonshine: { encoder: at("listen", "encoder_model.ort"), mergedDecoder: at("listen", "decoder_model_merged.ort") },
+      tokens: at("listen", "tokens.txt"), numThreads: 2, provider: "cpu", debug: false,
+    },
+  });
 }
 
-function hear(samples) {
-  if (!ears) return;
-  const all = new Float32Array(rest.length + samples.length);
-  all.set(rest);
-  all.set(samples, rest.length);
+function hear(samples, source) {
+  const ear = ears.get(source);
+  if (!ear) return;
+  const all = new Float32Array(ear.rest.length + samples.length);
+  all.set(ear.rest);
+  all.set(samples, ear.rest.length);
   let i = 0;
-  for (; i + WINDOW <= all.length; i += WINDOW) ears.vad.acceptWaveform(all.slice(i, i + WINDOW));
-  rest = all.slice(i);
-  const now = ears.vad.isDetected();
-  if (now !== speaking) {
-    speaking = now;
-    port.postMessage({ type: "speech", on: now });
+  for (; i + WINDOW <= all.length; i += WINDOW) ear.vad.acceptWaveform(all.slice(i, i + WINDOW));
+  ear.rest = all.slice(i);
+  const now = ear.vad.isDetected();
+  if (now !== ear.speaking) {
+    ear.speaking = now;
+    port.postMessage({ type: "speech", on: now, source });
   }
-  while (!ears.vad.isEmpty()) {
+  while (!ear.vad.isEmpty()) {
     // Electron can't share memory with the recognizer, so pieces are copied (the `false`).
-    const piece = ears.vad.front(false).samples;
-    ears.vad.pop();
-    const stream = ears.words.createStream();
+    const piece = ear.vad.front(false).samples;
+    ear.vad.pop();
+    const stream = words.createStream();
     stream.acceptWaveform({ sampleRate: RATE, samples: piece });
-    ears.words.decode(stream);
-    port.postMessage({ type: "heard", text: ears.words.getResult(stream).text.trim() });
+    words.decode(stream);
+    port.postMessage({ type: "heard", source, text: words.getResult(stream).text.trim() });
   }
 }
 
@@ -72,13 +74,12 @@ function say({ id, dir, model, text, speed }) {
 
 const jobs = {
   unpack: ({ file, dir }) => untar(bunzip(fs.readFileSync(file)), dir),
-  open: ({ dir }) => ears ?? openEars(dir),
-  close: () => {
-    ears = null;
-    speaking = false;
-    rest = new Float32Array(0);
+  open: ({ dir, source }) => ears.has(source) || openEars(dir, source),
+  close: ({ source }) => {
+    ears.delete(source);
+    if (!ears.size) words = null;
   },
-  hear: ({ samples }) => hear(samples),
+  hear: ({ samples, source }) => hear(samples, source),
   say,
 };
 

@@ -8,7 +8,7 @@ function drawVoice() {
   const v = S.voice;
   const el = document.getElementById("voice");
   const getting = v.progress?.total > 0;
-  const words = getting ? `Downloading the voice, ${Math.round((100 * v.progress.done) / v.progress.total)}%`
+  const words = S.senses.using ? (S.senses.using === "screen" ? "Looking at your screen" : "Using the camera") : getting ? `Downloading the voice, ${Math.round((100 * v.progress.done) / v.progress.total)}%`
     : v.starting ? "Starting the voice"
       : v.state === "waiting" ? `Say “${capital(v.name)}”`
         : v.state === "thinking" ? `“${v.heard}”`
@@ -20,8 +20,9 @@ function drawVoice() {
   el.className = v.state;
   if (el.dataset.does !== does) {
     el.dataset.does = does;
-    el.replaceChildren(h("button", { type: "button", title: does, "aria-label": does, onclick: act }, icon("mic", 18)), h("span", { class: "words" }), h("progress", { "aria-label": "Download progress" }));
+    el.replaceChildren(h("button", { type: "button", title: does, "aria-label": does, onclick: act }, icon("mic", 18)), h("span", { class: "words" }), h("progress", { "aria-label": "Download progress" }), h("button", { type: "button", class: "ear", title: "Hearing what your computer plays. Click to stop.", "aria-label": "Stop listening to the computer's sound", onclick: () => call("sensesSet", { sound: false }) }, icon("ear", 18)));
   }
+  el.querySelector(".ear").hidden = !S.senses.hearing;
   el.querySelector(".words").textContent = words;
   const bar = el.querySelector("progress");
   bar.hidden = !getting;
@@ -79,8 +80,8 @@ function placeCore(glide = false) {
 function drawSpeech() {
   drawVoice();
   core.set(coreData(S));
-  hologram?.set(S.voice.state === "waiting" && S.mainBusy ? "thinking" : S.voice.state);
+  hologram?.set(S.senses.using ? "thinking" : S.voice.state === "waiting" && S.mainBusy ? "thinking" : S.voice.state);
   const word = document.querySelector(".home .middle span");
   if (word) word.textContent = S.voice.on ? VOICE_WORDS[S.voice.state] : "";
 }
-const withoutSpeech = (s) => JSON.stringify({ ...s, voice: { ...s.voice, state: 0, heard: 0, progress: 0 } });
+const withoutSpeech = (s) => JSON.stringify({ ...s, senses: { ...s.senses, using: 0 }, voice: { ...s.voice, state: 0, heard: 0, progress: 0 } });

@@ -84,6 +84,7 @@ const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() +
 const clock = () => new Date().toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 const activity = () => {
   const n = S.jobs.filter((j) => j.status === "running").length;
+  if (S.senses.using) return S.senses.using === "screen" ? "Looking at your screen" : "Using the camera";
   if (S.voice.on && S.voice.state !== "waiting") return VOICE_WORDS[S.voice.state];
   return S.mainBusy ? "Working on it" : n ? `${n} ${n === 1 ? "job" : "jobs"} running` : S.voice.on ? `Say “${S.voice.name[0].toUpperCase()}${S.voice.name.slice(1)}”` : "Main agent";
 };
@@ -239,6 +240,7 @@ api.onState((s) => {
 });
 api.onAudio(Sound.play);
 api.onHush(Sound.hush);
+api.onPhoto(Sight.photo);
 Sound.onLevel = (n) => {
   core.level(n);
   if (S.voice.state !== "waiting") api.level(n);
