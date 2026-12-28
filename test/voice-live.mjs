@@ -31,8 +31,7 @@ head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22)
 head.writeUInt32LE(RATE * 2, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34); head.write("data", 36); head.writeUInt32LE(pcm.length, 40);
 fs.writeFileSync(wav, Buffer.concat([head, pcm]));
 
-fs.mkdirSync(path.join(dir, "data"));
-fs.cpSync(kept, path.join(dir, "data", "voice"), { recursive: true });
+fs.cpSync(kept, path.join(dir, "voices"), { recursive: true });
 const args = [`--user-data-dir=${dir}`, "--mute-audio", "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", `--use-file-for-fake-audio-capture=${wav}%noloop`];
 const app = await _electron.launch(process.env.APP ? { executablePath: process.env.APP, args } : { args: [".", ...args] });
 await app.firstWindow();
