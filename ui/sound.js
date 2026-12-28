@@ -54,7 +54,9 @@ const Sound = (() => {
     const buffer = out.createBuffer(1, samples.length, rate);
     buffer.copyToChannel(samples, 0);
     const node = new AudioBufferSourceNode(out, { buffer });
-    node.connect(ear);
+    // Some voices are recorded much quieter than others, so each piece is brought to about the same level.
+    const peak = samples.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+    node.connect(new GainNode(out, { gain: Math.min(4, 0.7 / Math.max(peak, 0.01)) })).connect(ear);
     next = Math.max(next, out.currentTime + 0.04);
     node.start(next);
     next += buffer.duration + 0.18; // a breath between pieces
