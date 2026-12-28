@@ -11,7 +11,7 @@ const Sight = (() => {
       stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } } });
       const video = document.createElement("video");
       Object.assign(video, { muted: true, srcObject: stream });
-      await video.play();
+      await Promise.race([video.play(), new Promise((r) => setTimeout(r, 5000))]); // a camera that delivers nothing never starts
       // Until a camera delivers, the video is a blank dot of 2 by 2.
       for (let i = 0; video.videoWidth < 16 && i < 50; i++) await new Promise((r) => setTimeout(r, 100));
       if (video.videoWidth < 16) throw new Error("The camera gave no picture.");
