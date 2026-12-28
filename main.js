@@ -1,4 +1,4 @@
-import { app, BrowserWindow, WebContentsView, Menu, Notification, Tray, dialog, ipcMain, nativeImage, nativeTheme, protocol, safeStorage, screen, shell } from "electron";
+import { app, BrowserWindow, WebContentsView, Menu, Notification, Tray, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, protocol, safeStorage, screen, session, shell, utilityProcess } from "electron";
 import Anthropic from "@anthropic-ai/sdk";
 import fs from "node:fs";
 import path from "node:path";
@@ -12,13 +12,18 @@ import { serviceFor } from "./lib/mail.js";
 import { PcStats } from "./lib/stats.js";
 import { HUD_DEFAULTS, THEMES, clampSize, place, placePanel, stretch } from "./lib/hud-place.js";
 import { GLASS_CSS, glass } from "./lib/claude-look.js";
+import { Commands } from "./lib/commands.js";
+import { Design } from "./lib/design.js";
+import { NAMES, Voice } from "./lib/voice.js";
+import { DEFAULT_SPANISH, ENGLISH, TALK, VOICES, VoicePack } from "./lib/voice-pack.js";
 import { BANK_SITE, claimSetupCode } from "./lib/bank.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const BANK_EVERY = 12 * 3600e3;
 
 let win = null; // the panel that shows one tab
-let claude = null; // claude.ai, shown over the panel on its tab
+/** claude.ai pages shown over the panel: `claude` on its own tab, `project` where changes to Homebase are built. */
+const pages = {};
 let hud = null; // the ring, or the small orb
 let hudMode = "ring";
 let openTab = "home";
@@ -27,18 +32,22 @@ let stretchTimer = null;
 let beforeFill = null; // panel bounds to go back to after filling the screen
 let stats;
 let tray = null;
-let hub, store, videos, spanish, accounts;
+let hub, store, videos, spanish, accounts, design;
+let pack, voice, commands;
+let pcNow = null; // latest reading of this computer
 let quitting = false;
 let pushTimer = null;
 
 protocol.registerSchemesAsPrivileged([
   { scheme: "media", privileges: { secure: true, supportFetchAPI: true, stream: true } },
 ]);
-app.setAppUserModelId("app.homebase.desktop");
+const APP_ID = "app.homebase.desktop"; // the same as on the shortcuts the installer makes, so they share one taskbar button
+app.setAppUserModelId(APP_ID);
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on("second-instance", () => showWindow());
+  // Clicking the taskbar icon, or one of the choices in its right-click menu, starts a second copy that hands over to this one.
+  app.on("second-instance", (_e, argv) => fromTaskbar(argv));
   app.whenReady().then(start);
 }
 
@@ -98,6 +107,9 @@ function fullState() {
     events: accounts.events(),
     opensAtStartup: app.getLoginItemSettings().openAtLogin,
     videoFolders: videoFolders(),
+    voice: voiceView(),
+    design: design.view(),
+    project: projectUrl(),
     version: app.getVersion(),
     hud: { ...hudSettings(), mode: hudMode, openTab: win?.isVisible() ? openTab : null, themes: THEMES },
   };
@@ -155,6 +167,22 @@ const actions = {
     if (process.platform !== "linux") hud.setIgnoreMouseEvents(!!on, { forward: true });
   },
   hudMenu: () => hudMenu().popup({ window: hud }),
+
+  design: (patch) => void design.change(patch),
+  designUndo: () => design.undo(),
+  designReset: () => design.reset(),
+  savePage: (page) => design.savePage(page).id,
+  removePage: (id) => design.removePage(id),
+  /** A change the person typed. Simple ones happen at once; the main agent works out the rest. */
+  askChange: async (text) => {
+    const known = commands.find(String(text));
+    if (!known) return void hub.send(String(text));
+    const { say } = await commands.run(String(text));
+    hub.say("you", String(text));
+    hub.say("main", typeof say === "string" && say ? say : "Done.");
+    if (typeof say === "string" && say && voice.on && voiceSettings().aloud) voice.say(say);
+    hub.changed();
+  },
 
   addTask: (text, due) => hub.addTask(String(text), due),
   updateTask: (id, patch) => hub.updateTask(id, patch),
@@ -265,6 +293,22 @@ const actions = {
     hub.forgetBank();
   },
 
+  voiceSet: (patch) => changeVoice(patch),
+  voiceTalk: () => (voice.on ? voice.attend() : showWindow("settings", { at: "voice" })),
+  voiceHush: () => voice.hush(),
+  voicePlayed: (id) => voice.played(id),
+  micProblem: () => {
+    changeVoice({ on: false });
+    voiceProblem = "Homebase can't use the microphone. Plug one in, or allow it in Windows under Settings, Privacy & security, Microphone. Then turn voice on again.";
+    pushState();
+  },
+  pronounce: async (text, slow) => {
+    const { spanish: id } = voiceSettings();
+    await pack.ensure([id]);
+    voice.hush();
+    voice.say([{ lang: "es", text: String(text).slice(0, 400), speed: slow ? 0.6 : 0.9 }]);
+  },
+
   moreSpanish: () => spanish.more(),
   spanishKnown: (es, known) => spanish.setKnown(es, !!known),
   spanishSettings: (s) => spanish.configure(s),
@@ -295,8 +339,16 @@ const actions = {
     setStartup(!!on);
     pushState();
   },
-  claudePage: (box) => placeClaude(box),
-  reloadClaude: () => claude?.webContents.loadURL(CLAUDE).catch(() => {}),
+  claudePage: (box, which) => placeClaude(box, which === "project" ? "project" : "claude"),
+  reloadClaude: (which = "claude") => pages[which]?.webContents.loadURL(homeOf(which)).catch(() => {}),
+  /** The Claude project where bigger changes to Homebase are built. */
+  setProject: (link) => {
+    const url = link ? String(link).trim() : null;
+    if (url && !/^https:\/\/claude\.ai\/\S+$/.test(url)) throw new Error("Paste the full link to the project, starting with https://claude.ai/");
+    hub.settings.projectUrl = url;
+    hub.changed();
+    if (url) pages.project?.webContents.loadURL(url).catch(() => {});
+  },
   openWeb: (url) => {
     if (/^https:\/\//i.test(url)) return shell.openExternal(url);
   },
@@ -309,6 +361,144 @@ ipcMain.handle("homebase", async (event, action, args) => {
   } catch (err) {
     return { error: err.message };
   }
+});
+
+// ---------- voice ----------
+
+const TALK_KEYS = "Control+Shift+Space";
+let engine = null; // the process that listens and speaks
+let opened = null; // resolves once it can hear
+let voiceProblem = null;
+let turningOn = false;
+
+const voiceSettings = () => ({ on: false, name: "jarvis", spanish: DEFAULT_SPANISH, greet: true, aloud: false, ...hub.settings.voice });
+const voiceView = () => ({
+  ...voice.view(),
+  name: voiceSettings().name,
+  names: Object.keys(NAMES),
+  spanish: voiceSettings().spanish,
+  greet: voiceSettings().greet,
+  aloud: voiceSettings().aloud,
+  voices: VOICES.filter((v) => v.lang === "es").map((v) => ({ id: v.id, name: v.name, size: v.size, here: pack.has(v.id) })),
+  toGet: pack.size([...TALK, voiceSettings().spanish]),
+  progress: pack.progress,
+  starting: turningOn,
+  problem: voiceProblem,
+  keys: "Ctrl+Shift+Space",
+});
+
+function startEngine() {
+  if (engine) return engine;
+  const p = utilityProcess.fork(path.join(here, "voice-worker.js"), [], { serviceName: "Homebase voice" });
+  p.on("message", (m) => {
+    if (m.type === "speech") voice.speech(m.on);
+    if (m.type === "heard") voice.hear(m.text);
+    if (m.type === "audio") voice.audio(m);
+    if (m.type === "done" && m.reply === "open") opened?.resolve();
+    if (m.type === "problem") {
+      console.error("Voice:", m.text);
+      if (m.reply === "open") opened?.reject(new Error("The voice parts would not start. Restart Homebase and try again."));
+      if (m.id) voice.played(m.id);
+    }
+  });
+  p.on("exit", () => {
+    if (engine !== p) return;
+    engine = null;
+    opened?.reject(new Error("Voice stopped unexpectedly. Turn it on again."));
+    if (quitting) return;
+    voice.hush();
+    if (voice.on) {
+      changeVoice({ on: false });
+      voiceProblem = "Voice stopped unexpectedly. Turn it on again.";
+      pushState();
+    }
+  });
+  return (engine = p);
+}
+
+/** Unpacking takes a few seconds, so it gets a process of its own. */
+function unpackVoice(file, dir) {
+  return new Promise((resolve, reject) => {
+    const p = utilityProcess.fork(path.join(here, "voice-worker.js"), [], { serviceName: "Homebase unpacking" });
+    p.on("message", (m) => {
+      if (m.type === "done") resolve(undefined);
+      else reject(new Error(m.text));
+      p.kill();
+    });
+    p.on("exit", () => reject(new Error("It could not be unpacked. Try again.")));
+    p.postMessage({ type: "unpack", file, dir, reply: "unpack" });
+  });
+}
+
+function voiceFor(lang) {
+  const id = lang === "es" ? voiceSettings().spanish : ENGLISH;
+  if (!pack.has(id)) throw new Error("That voice is not here yet.");
+  return { dir: pack.folder(id), model: pack.part(id).model };
+}
+
+async function changeVoice(patch) {
+  const v = voiceSettings();
+  if (Object.hasOwn(NAMES, patch.name)) v.name = patch.name;
+  if (VOICES.some((x) => x.id === patch.spanish && x.lang === "es")) v.spanish = patch.spanish;
+  for (const k of ["on", "greet", "aloud"]) if (typeof patch[k] === "boolean") v[k] = patch[k];
+  hub.settings.voice = v;
+  hub.changed();
+  if (patch.spanish) await pack.ensure([v.spanish]);
+  if (patch.name && voice.on) voice.start(v.name);
+  if (patch.on === true) await turnVoiceOn();
+  if (patch.on === false) turnVoiceOff();
+}
+
+async function turnVoiceOn() {
+  if (voice.on || turningOn) return;
+  turningOn = true;
+  voiceProblem = null;
+  pushState();
+  try {
+    await pack.ensure([...TALK, voiceSettings().spanish]);
+    if (!voiceSettings().on) return; // turned off again while downloading
+    await new Promise((resolve, reject) => {
+      opened = { resolve, reject };
+      startEngine().postMessage({ type: "open", dir: pack.dir, reply: "open" });
+    });
+    if (!voiceSettings().on) return;
+    voice.start(voiceSettings().name);
+    globalShortcut.register(TALK_KEYS, () => voice.attend());
+  } catch (err) {
+    voiceProblem = err.message;
+    hub.settings.voice = { ...voiceSettings(), on: false };
+    hub.changed();
+  } finally {
+    turningOn = false;
+    pushState();
+  }
+}
+
+function turnVoiceOff() {
+  globalShortcut.unregister(TALK_KEYS);
+  voice.stop();
+  engine?.postMessage({ type: "close" });
+}
+
+/** What a spoken command may do to the windows. */
+function appCommand(what) {
+  if (what === "mute") changeVoice({ on: false });
+  if (what === "hide") {
+    win.hide();
+    setHudMode("orb");
+  }
+  if (what === "orb" || what === "ring") setHudMode(what);
+  if (what === "fill") {
+    showWindow();
+    fillScreen();
+  }
+}
+
+ipcMain.on("mic", (e, samples) => {
+  if (e.sender === hud?.webContents && voice?.on && samples instanceof Float32Array) engine?.postMessage({ type: "hear", samples });
+});
+ipcMain.on("level", (e, n) => {
+  if (e.sender === hud?.webContents && win?.isVisible()) win.webContents.send("level", Number(n) || 0);
 });
 
 function setStartup(on) {
@@ -336,17 +526,17 @@ function changeHud(patch) {
   const h = hudSettings();
   if (patch.ring) h.ring = clampSize("ring", patch.ring);
   if (patch.orb) h.orb = clampSize("orb", patch.orb);
-  if (patch.glass !== undefined) h.glass = clampSize("glass", patch.glass);
   if (THEMES.includes(patch.theme)) h.theme = patch.theme;
   if (["tokyo", "clear"].includes(patch.scene)) {
     h.scene = patch.scene;
     h.glass = patch.scene === "tokyo" ? 10 : 26;
   }
-  for (const k of ["onTop", "autoShrink", "claudeGlass"]) if (typeof patch[k] === "boolean") h[k] = patch[k];
+  if (patch.glass !== undefined) h.glass = clampSize("glass", patch.glass);
+  for (const k of ["onTop", "autoShrink", "claudeGlass", "hologram"]) if (typeof patch[k] === "boolean") h[k] = patch[k];
   if (patch.pos !== undefined) h.pos = patch.pos;
-  const redress = claude && glassy(h) !== glassy(hudSettings());
+  const redress = glassy(h) !== glassy(hudSettings());
   hub.settings.hud = h;
-  if (redress) claude.webContents.reload();
+  if (redress) for (const p of Object.values(pages)) p.webContents.reload();
   layHud();
   hub.changed();
 }
@@ -399,12 +589,14 @@ function hudMenu() {
   const h = hudSettings();
   return Menu.buildFromTemplate([
     { label: "Talk to the main agent", click: () => showWindow("home") },
+    { label: voice.on ? "Turn off voice" : "Turn on voice", click: () => (voice.on ? changeVoice({ on: false }) : showWindow("settings", { at: "voice" })) },
     { label: hudMode === "orb" ? "Open the ring" : "Shrink to the small orb", click: () => setHudMode(hudMode === "orb" ? "ring" : "orb") },
     { type: "separator" },
     { label: "Color", submenu: THEMES.map((t) => ({ label: t[0].toUpperCase() + t.slice(1), type: "radio", checked: h.theme === t, click: () => changeHud({ theme: t }) })) },
     { label: "Always on top", type: "checkbox", checked: h.onTop, click: (i) => changeHud({ onTop: i.checked }) },
     { label: "Reset position", click: () => changeHud({ pos: null }) },
     { type: "separator" },
+    { label: "Undo the last change to the app", enabled: design.view().canUndo, click: () => design.undo() },
     { label: "Quit Homebase", click: () => app.quit() },
   ]);
 }
@@ -421,7 +613,8 @@ function createHud() {
     fullscreenable: false,
     skipTaskbar: true,
     show: false,
-    webPreferences: { preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true },
+    // This window also holds the microphone and speakers, so it has to keep going in the background.
+    webPreferences: { preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, autoplayPolicy: "no-user-gesture-required", backgroundThrottling: false },
   });
   lockDown(hud);
   hud.on("close", (e) => !quitting && e.preventDefault());
@@ -482,9 +675,20 @@ const hostIs = (url, ...names) => {
 
 const glassy = (h) => h.claudeGlass && h.scene === "tokyo";
 
+/** A copy of Homebase built for one person can carry the link to their project in local.json, which is never published. */
+const builtFor = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(here, "local.json"), "utf8"));
+  } catch {
+    return {};
+  }
+})();
+const projectUrl = () => (hub.settings.projectUrl === undefined ? builtFor.projectUrl : hub.settings.projectUrl) ?? null;
+const homeOf = (which) => (which === "project" ? projectUrl() : CLAUDE);
+
 /** claude.ai runs in its own locked-down page with its own sign-in. It has no preload, so it can't use Homebase or read its data. */
-function openClaude() {
-  claude = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, partition: "persist:claude" } });
+function openClaude(which) {
+  const claude = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, partition: "persist:claude" } });
   const page = claude.webContents;
   const allowed = ["clipboard-sanitized-write", "fullscreen"];
   page.session.setPermissionRequestHandler((_wc, permission, done) => done(allowed.includes(permission)));
@@ -514,12 +718,14 @@ function openClaude() {
   claude.setBorderRadius(14);
   claude.setVisible(false);
   win.contentView.addChildView(claude);
-  page.loadURL(CLAUDE).catch(() => {});
+  page.loadURL(homeOf(which)).catch(() => {});
+  return claude;
 }
 
-function placeClaude(box) {
-  if (!box) return claude?.setVisible(false);
-  if (!claude) openClaude();
+function placeClaude(box, which) {
+  for (const [k, p] of Object.entries(pages)) if (!box || k !== which) p.setVisible(false);
+  if (!box || !homeOf(which)) return;
+  const claude = (pages[which] ??= openClaude(which));
   const [x, y, width, height] = ["x", "y", "width", "height"].map((k) => Math.max(0, Math.round(Number(box[k]) || 0)));
   claude.setBounds({ x, y, width, height });
   claude.setVisible(true);
@@ -543,6 +749,7 @@ function createWindow() {
     webPreferences: { preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true },
   });
   lockDown(win);
+  pinnable();
   for (const e of ["show", "hide", "minimize", "restore"])
     win.on(/** @type {any} */ (e), () => {
       watchPc();
@@ -562,12 +769,28 @@ function createWindow() {
   win.loadFile(path.join(here, "ui/index.html"));
 }
 
-function showWindow(tab) {
+/** Tells Windows how to open Homebase again from the taskbar, so it can be pinned there whichever way it was started. */
+function pinnable() {
+  if (process.platform !== "win32" || !app.isPackaged) return;
+  const icon = path.join(path.dirname(process.execPath), "icon.ico");
+  const it = { program: process.execPath, iconPath: fs.existsSync(icon) ? icon : process.execPath, iconIndex: 0 };
+  win.setAppDetails({ appId: APP_ID, appIconPath: it.iconPath, appIconIndex: 0, relaunchCommand: `"${process.execPath}"`, relaunchDisplayName: "Homebase" });
+  app.setUserTasks([["Talk to Homebase", "--talk"], ["Tasks", "--tab=tasks"], ["Calendar", "--tab=calendar"], ["Open the ring", "--ring"]]
+    .map(([title, args]) => ({ ...it, title, arguments: args, description: title })));
+}
+function fromTaskbar(argv) {
+  const tab = argv.find((a) => a.startsWith("--tab="))?.slice(6);
+  if (argv.includes("--ring")) return setHudMode("ring");
+  if (argv.includes("--talk")) return actions.voiceTalk();
+  showWindow(design.tabs().some((t) => t.id === tab) ? tab : undefined);
+}
+
+function showWindow(tab, detail) {
   if (!win) return;
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
-  if (tab) win.webContents.send("open-tab", tab);
+  if (tab) win.webContents.send("open-tab", tab, detail);
 }
 
 function start() {
@@ -575,13 +798,22 @@ function start() {
   store = new Store(data);
   videos = new VideoLibrary();
   accounts = new Accounts({ store, secrets: { get: secret, set: setSecret }, onChange: pushState });
+  design = new Design({ settings: () => hub.settings, changed: () => hub.changed(), look: hudSettings, setLook: changeHud });
   hub = new Hub({
     store,
+    design,
+    styles: () => ["theme.css", "style.css"].map((f) => fs.readFileSync(path.join(here, "ui", f), "utf8")).join("\n"),
     accounts,
     getClient,
     outputs: path.join(app.getPath("documents"), "Homebase"),
     listVideos: () => videos.list(),
-    onChange: pushState,
+    onChange: () => {
+      // A spoken question can end without an answer, for example when it is stopped.
+      if (voice?.waiting && !hub.mainAbort && !hub.inbox.length) voice.finish();
+      pushState();
+    },
+    onReply: (text, spoken) => voice.on && (spoken || voiceSettings().aloud) && voice.say(text, { ask: text.trim().endsWith("?") }),
+    openTab: (tab) => showWindow(tab),
     onDelta: (d) => broadcast("delta", d),
     notify: (title, body, tab) => notify(title, body, tab),
   });
@@ -591,6 +823,19 @@ function start() {
     onNew: (words) => notify("New Spanish words", words.map((w) => w.es).join(" · "), "spanish"),
     generate: async (known) => (secret("claude") ? generateWords(getClient(), hub.settings.helperModel, known) : []),
   });
+  pack = new VoicePack({ dir: path.join(app.getPath("userData"), "voices"), onChange: pushState, unpack: unpackVoice });
+  commands = new Commands({ hub, design, spanish, accounts, videos: () => videos.list(), pc: () => pcNow, show: showWindow, app: appCommand });
+  voice = new Voice({
+    worker: (m) => startEngine().postMessage(m),
+    play: (a) => hud.webContents.send("audio", a),
+    hush: () => hud && !hud.isDestroyed() && hud.webContents.send("hush"),
+    run: (text) => commands.run(text),
+    knows: (text) => !!commands.find(text),
+    cancel: () => hub.stopMain(),
+    voiceFor,
+    onChange: pushState,
+  });
+  session.defaultSession.setPermissionRequestHandler((wc, permission, done) => done(permission === "fullscreen" || (permission === "media" && wc === hud?.webContents)));
   if (!hub.settings.startupSet && app.isPackaged) {
     setStartup(true);
     hub.settings.startupSet = true;
@@ -600,10 +845,16 @@ function start() {
   nativeTheme.themeSource = "dark"; // so claude.ai picks its dark colors when it follows the computer
   protocol.handle("media", (req) => videos.respond(req));
   Menu.setApplicationMenu(null);
-  stats = new PcStats({ onSample: (s) => broadcast("stats", s) });
+  stats = new PcStats({ onSample: (s) => broadcast("stats", (pcNow = s)) });
   stats.start();
   createWindow();
   createHud();
+  if (voiceSettings().on)
+    turnVoiceOn().then(() => {
+      if (!voice.on || !voiceSettings().greet) return;
+      const hour = new Date().getHours();
+      voice.say(`${hour < 5 ? "Hello" : hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening"}. ${commands.tasksAloud()}`);
+    });
   videos.scan(videoFolders());
 
   tray = new Tray(nativeImage.createFromPath(path.join(here, "build/icon.png")).resize({ width: 16, height: 16 }));
@@ -629,6 +880,8 @@ app.on("before-quit", () => {
   clearInterval(dragTimer);
   clearInterval(stretchTimer);
   stats?.stop();
+  globalShortcut.unregisterAll();
+  engine?.kill();
   spanish?.changed();
   if (accounts) store.save("accounts", accounts.data);
   hub?.shutdown();

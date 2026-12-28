@@ -13,6 +13,7 @@ import { PcStats } from "../lib/stats.js";
 
 const cal = (body) => `BEGIN:VCALENDAR\r\nVERSION:2.0\r\n${body.trim().split("\n").join("\r\n")}\r\nEND:VCALENDAR`;
 
+process.env.TZ = "UTC"; // the expected times below are written for it
 test("calendar: repeats, moved and canceled repeats, time zones and all-day events", () => {
   const text = cal(`
 BEGIN:VTIMEZONE

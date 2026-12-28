@@ -169,7 +169,7 @@ function composer(placeholder, send, label = "Send") {
 }
 
 const page = (title, lead, ...body) =>
-  h("div", { class: "page" }, h("header", {}, h("div", {}, h("h1", {}, title), lead && h("p", {}, lead))), ...body);
+  h("div", { class: "page" }, h("header", {}, h("div", {}, h("h1", {}, tabName(tab) ?? title), lead && h("p", {}, lead))), ...body);
 
 const jobsOf = (agent) => S.jobs.filter((j) => j.agent === agent).reverse();
 function agentStatus(agent) {
@@ -187,30 +187,37 @@ function needsKey() {
 
 // ---------- tabs ----------
 
-const TABS = [["home", "Home"], ["claude", "Claude"], ["tasks", "Tasks"], ["calendar", "Calendar"], ["email", "Email"], ["social", "Social"], ["videos", "Videos"], ["spanish", "Spanish"], ["research", "Research"], ["ideas", "App ideas"], ["money", "Money"], ["pc", "PC stats"], ["settings", "Settings"]];
+/** The tabs in the person's own order and with their names. A hidden tab still shows while it is open. */
+const tabList = () => S.design.tabs.filter((t) => !t.hidden || t.id === tab);
+const tabName = (id) => S.design.tabs.find((t) => t.id === id)?.name;
 
+const GAPS = ["tasks", "videos", "research", "pc"]; // each starts a new group in the rail
 function drawNav() {
   const had = $nav.contains(document.activeElement) ? [...$nav.children].indexOf(document.activeElement) : -1;
-  $nav.replaceChildren(...TABS.map(([id, name]) => {
+  $nav.replaceChildren(...tabList().map(({ id, name, page }) => {
     const st = S.agents.some((a) => a.id === id) ? agentStatus(id) : "";
-    return h("button", { type: "button", title: name, "aria-label": st ? `${name}: ${STATUS[st]}` : name, "aria-current": id === tab ? "page" : null, onclick: () => go(id) },
-      icon(id, 18), id === tab && h("span", {}, name), st && h("span", { class: `dot ${st}` }));
+    return h("button", { type: "button", class: GAPS.includes(id) ? "gap" : null, title: name, "aria-label": st ? `${name}: ${STATUS[st]}` : name, "aria-current": id === tab ? "page" : null, onclick: () => go(id) },
+      icon(page ? "page" : id, 17), h("span", {}, name), st && h("span", { class: `dot ${st}` }));
   }));
   if (had >= 0) $nav.children[had]?.focus();
 }
+
 document.getElementById("controls").append(...[["min", "Minimize"], ["max", "Maximize"], ["close", "Close"]].map(([what, name]) =>
   h("button", { type: "button", title: name, "aria-label": name, onclick: () => call("panel", what) }, icon(what, what === "max" ? 13 : 17))));
 
-function go(id) {
-  if (!VIEWS[id]) return;
+/** Opens a tab. Some tabs take a detail, such as which video to play. */
+function go(id, detail) {
+  const view = VIEWS[id] ?? (S.design.pages.some((p) => p.id === id) ? viewPage : null);
+  if (!view) return;
   tab = id;
   call("tabShown", id);
   refresh = () => {};
   drawNav();
   $view.replaceChildren();
   $view.scrollTop = 0;
-  VIEWS[id]();
+  view(detail);
   Rain.draw();
+  placeCore(true);
   showClaude();
 }
 
@@ -219,10 +226,11 @@ function go(id) {
 /** claude.ai is a separate page laid over this pane by the main process. It can't reach anything in Homebase. */
 let claudeProblem = null;
 function showClaude() {
+  const which = tab === "build" ? "project" : "claude";
   const box = document.getElementById("claude-page");
   if (!box || claudeProblem) return call("claudePage", null);
   const { x, y, width, height } = box.getBoundingClientRect();
-  call("claudePage", { x, y, width, height });
+  call("claudePage", { x, y, width, height }, which);
 }
 function viewClaude() {
   claudeProblem = null;
@@ -235,11 +243,11 @@ function viewClaude() {
 const viewAgain = () => go("claude");
 api.onClaudeProblem((text) => {
   claudeProblem = text;
-  if (tab !== "claude") return;
+  if (!document.getElementById("claude-page")) return;
   document.getElementById("claude-page").replaceChildren(h("div", { class: "notice" }, h("p", {}, text)));
   showClaude();
 });
-addEventListener("resize", () => tab === "claude" && showClaude());
+addEventListener("resize", () => showClaude());
 
 // ---------- home ----------
 
@@ -251,73 +259,6 @@ function taskRow(t) {
     t.due && h("span", { class: `due${late ? " late" : ""}` }, late ? `Late, ${showDay(t.due)}` : t.due === localDay() ? "Today" : showDay(t.due)));
 }
 const byDue = (a, b) => (a.due ?? "9999").localeCompare(b.due ?? "9999") || a.createdAt - b.createdAt;
-
-function viewHome() {
-  const top = h("div", { class: "top" });
-  const chat = h("div", { class: "chat", "aria-label": "Conversation with the main agent" });
-  const status = h("div");
-  const today = h("aside", { class: "today" });
-  const add = h("input", { type: "text", class: "fill", placeholder: "Add a task", "aria-label": "Add a task",
-    onkeydown: async (e) => {
-      if (e.key === "Enter" && add.value.trim() && (await tryCall("addTask", add.value)).ok) add.value = "";
-    } });
-  const tasks = h("div", { class: "list" });
-  const other = h("section");
-  const agenda = h("section");
-  today.append(agenda, h("section", {}, h("h2", {}, "Up next"), tasks, h("div", { class: "row after" }, add)), other);
-  const write = composer("Tell the main agent what you need", async (text) => (await tryCall("send", text)).ok);
-  $view.append(h("div", { class: "home" }, h("div", { class: "talk" }, top, chat, status, write), today));
-
-  let shown = -1;
-  let busyShown = null;
-  refresh = () => {
-    const now = new Date();
-    const hour = now.getHours();
-    const hello = hour < 5 ? "Hello" : hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
-    const working = S.jobs.filter((j) => j.status === "running").length;
-    top.replaceChildren(
-      h("div", {}, h("h1", {}, hello), h("p", {}, `${now.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}. ${working ? `${working} ${working === 1 ? "job" : "jobs"} running.` : "Nothing running."}`)));
-
-    if (shown !== S.chat.length || busyShown !== S.mainBusy) {
-      const atEnd = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80 || shown < 0;
-      if (shown !== S.chat.length) live.main = "";
-      shown = S.chat.length;
-      busyShown = S.mainBusy;
-      chat.replaceChildren(...S.chat.slice(-200).map((m) => {
-        if (m.who === "helper")
-          return h("div", { class: "msg helper" }, h("span", { class: "dot" }), h("button", { type: "button", onclick: () => { openJobs.add(m.jobId); go(m.agent); } }, m.title), m.text);
-        if (m.who === "note") return h("div", { class: "msg muted small" }, m.text);
-        return h("div", { class: `msg ${m.who}` }, m.who === "you" ? m.text : md(m.text));
-      }));
-      if (!S.chat.length && S.hasKey)
-        chat.append(h("div", { class: "starter" },
-          h("p", {}, "The main agent runs the three helpers. Tell it what you need, and it hands out the work and brings back the results."),
-          h("div", { class: "row wrap" },
-            ["What should I do first today?", "Look into something I came across today", "Give me ideas to improve this app"].map((t) =>
-              btn(t, () => { const box = write.querySelector("textarea"); box.value = t; box.focus(); })))));
-      if (!S.chat.length && !S.hasKey) chat.append(h("div", { class: "starter" }, needsKey()));
-      chat.append(h("div", { class: "msg", id: "live-main" }));
-      drawLive("main");
-      if (atEnd) chat.scrollTop = chat.scrollHeight;
-    }
-    status.replaceChildren(...(S.mainError
-      ? [h("div", { class: "notice warn row between" }, h("p", {}, S.mainError), btn("Try again", () => call("retryMain")))]
-      : S.mainBusy ? [h("div", { class: "row between muted small" }, h("span", { class: "row" }, h("span", { class: "dot running" }), "Main agent is working"), btn("Stop", () => call("stopMain"), "quiet"))] : []));
-    if (S.mainError) status.firstChild.style.marginBottom = "12px";
-
-    const open = S.tasks.filter((t) => !t.done).sort(byDue);
-    tasks.replaceChildren(...open.slice(0, 7).map(taskRow),
-      ...(open.length > 7 ? [btn(`${open.length - 7} more`, () => go("tasks"), "quiet")] : []),
-      ...(open.length ? [] : [h("p", { class: "muted small" }, "No open tasks.")]));
-    const events = S.events.filter((e) => e.day === localDay() && e.end > Date.now()).slice(0, 4);
-    agenda.hidden = !S.accounts.calendars.length;
-    agenda.replaceChildren(h("h2", {}, "Today"), ...(events.length ? events.map(eventRow) : [h("p", { class: "muted small" }, "Nothing left on your calendar.")]));
-    const w = S.spanish.words.find((x) => !x.known);
-    other.replaceChildren(...(w ? [h("h2", {}, "Spanish right now"), h("p", {}, w.es), h("p", { class: "muted small" }, w.en), btn("Practice", () => go("spanish"), "quiet")] : []));
-  };
-  refresh();
-  write.querySelector("textarea").focus();
-}
 
 function drawLive(target) {
   const el = document.getElementById(`live-${target}`);
@@ -480,7 +421,7 @@ function viewSocial() {
 
 // ---------- videos ----------
 
-function viewVideos() {
+function viewVideos(ask) {
   const player = h("div");
   const grid = h("section");
   const links = h("section");
@@ -491,7 +432,11 @@ function viewVideos() {
 
   const load = async () => {
     files = (await call("videos")) ?? [];
-    if (tab === "videos") draw();
+    if (tab !== "videos") return;
+    draw();
+    const wanted = files.find((v) => v.id === ask?.play);
+    ask = null; // plays once, not again on every refresh
+    if (wanted) play(wanted);
   };
   const play = (v) => {
     const el = h("video", { controls: true, autoplay: true, src: `media://video/${v.id}` });
@@ -604,7 +549,7 @@ function viewPc() {
       card("Memory", `${size(ram.used)} of ${size(ram.total)}`, Math.round((100 * ram.used) / ram.total), trace([H.ram], 100)),
       card("Graphics", PC.gpu == null ? missing : (PC.gpuName ?? "Graphics card"), PC.gpu, trace([H.gpu], 100)),
       h("div", { class: "gauge", role: "group", "aria-label": "Network" }, h("h2", {}, "Network"),
-        h("div", { class: "facts" }, h("div", {}, h("span", { class: "muted small" }, "Download"), h("b", {}, speed(PC.down))), h("div", {}, h("span", { class: "muted small" }, "Upload (orange line)"), h("b", {}, speed(PC.up)))),
+        h("div", { class: "facts" }, h("div", {}, h("span", { class: "muted small" }, "Download"), h("b", {}, speed(PC.down))), h("div", {}, h("span", { class: "muted small" }, "Upload (gold line)"), h("b", {}, speed(PC.up)))),
         trace([H.down, H.up], net))),
       h("div", { class: "facts after" },
         h("div", {}, h("span", { class: "muted small" }, "Free disk space"), h("b", {}, disk ? `${size(disk.free)} of ${size(disk.total)}` : "–")),
@@ -786,126 +731,43 @@ function viewMoney() {
   refresh();
 }
 
-// ---------- spanish ----------
-
-function speak(text) {
-  const u = new SpeechSynthesisUtterance(text);
-  u.lang = "es-MX";
-  const voice = speechSynthesis.getVoices().find((v) => v.lang.toLowerCase().startsWith("es"));
-  if (!voice) return toast("Windows has no Spanish voice yet. Add one under Settings, Time & language, Speech.");
-  u.voice = voice;
-  u.rate = 0.9;
-  speechSynthesis.cancel();
-  speechSynthesis.speak(u);
-}
-
-function viewSpanish() {
-  let quiz = false;
-  const shown = new Set();
-  const lead = h("p", { class: "muted" });
-  const tools = h("div", { class: "row between wrap" });
-  const list = h("section");
-  const known = h("section");
-  $view.append(page("Spanish", null, h("div", { class: "stack" }, lead, tools), list, known));
-
-  const word = (w) => {
-    const hide = quiz && !w.known && !shown.has(w.es);
-    return h("div", { class: `word${w.known ? " known" : ""}` },
-      h("div", { class: "es", lang: "es" }, w.es),
-      h("div", { class: "side" },
-        hide && btn("Show", () => { shown.add(w.es); refresh(); }),
-        btn("Listen", () => speak(w.known ? w.es : `${w.es}. ${w.example}`), "quiet"),
-        btn(w.known ? "Practice again" : "I know this", () => call("spanishKnown", w.es, !w.known), "quiet")),
-      !hide && h("div", {}, w.en),
-      !hide && !w.known && h("div", { class: "muted" }, h("span", { lang: "es" }, w.example), h("br"), w.exampleEn));
-  };
-  refresh = () => {
-    const s = S.spanish;
-    const every = `${s.hours} ${s.hours === 1 ? "hour" : "hours"}`;
-    lead.textContent = s.on ? `Five new words or phrases every ${every}. Next at ${showTime(Math.max(s.next, Date.now()))}.` : "New words are paused.";
-    tools.replaceChildren(
-      h("div", { class: "row wrap" }, btn("New words now", () => call("moreSpanish"), "primary", { disabled: s.busy }),
-        btn(quiz ? "Show meanings" : "Quiz me", () => { quiz = !quiz; shown.clear(); refresh(); })),
-      h("div", { class: "row" },
-        h("label", { class: "switch muted" }, h("input", { type: "checkbox", checked: s.on, onchange: (e) => call("spanishSettings", { on: e.target.checked }) }), "New words every"),
-        h("select", { "aria-label": "How often", onchange: (e) => call("spanishSettings", { hours: Number(e.target.value) }) },
-          [1, 2, 3, 4, 6].map((n) => h("option", { value: n, selected: n === s.hours }, `${n} ${n === 1 ? "hour" : "hours"}`)))));
-    const learning = s.words.filter((w) => !w.known);
-    list.replaceChildren(...(learning.length ? learning.map(word) : [h("p", { class: "empty" }, "You know everything here. Press New words now for more.")]));
-    const done = s.words.filter((w) => w.known);
-    known.replaceChildren(...(done.length ? [h("h2", {}, `Words you know (${done.length})`), ...done.map(word)] : []));
-  };
-  refresh();
-}
-
-// ---------- settings ----------
-
-function viewSettings() {
-  const key = h("input", { type: "password", placeholder: "Paste your API key", "aria-label": "Claude API key" });
-  const save = btn("Save key", async () => {
-    save.disabled = true;
-    if ((await tryCall("saveKey", key.value)).ok) {
-      key.value = "";
-      toast("Key saved. The agents are ready.");
-    }
-    save.disabled = false;
-  }, "primary");
-  const body = h("div");
-  $view.append(page("Settings", null, body));
-  const NAMES = { "claude-opus-5-6": "Claude Opus 5.6", "claude-sonnet-5-6": "Claude Sonnet 5.6 (costs about half)" };
-  const pick = (which) => h("select", { "aria-label": which, onchange: (e) => call("setModel", which, e.target.value) },
-    S.models.map((m) => h("option", { value: m, selected: S.settings[which] === m }, NAMES[m] ?? m)));
-  const row = (title, text, ...control) => h("div", { class: "setting" }, h("div", {}, h("h2", {}, title), h("p", {}, text)), h("div", { class: "row wrap" }, ...control));
-  refresh = () => {
-    if (body.contains(document.activeElement) && document.activeElement === key) return;
-    if (body.contains(document.activeElement) && document.activeElement.type === "range") return;
-    const hud = S.hud;
-    const slide = (k, lo, hi) => h("input", { type: "range", min: lo, max: hi, step: 4, value: hud[k], "aria-label": { ring: "Ring size", orb: "Orb size", glass: "See-through glass" }[k], oninput: (e) => call("hudSet", { [k]: Number(e.target.value) }) });
-    const flip = (k, name) => h("input", { type: "checkbox", checked: hud[k], "aria-label": name, onchange: (e) => call("hudSet", { [k]: e.target.checked }) });
-    body.replaceChildren(
-      row("Let the main agent read my accounts", "It can then answer questions about your calendar, email and social accounts. What it reads is sent to Claude using your API key. It can't send, post or change anything.",
-        h("input", { type: "checkbox", checked: S.settings.accountsConsent, "aria-label": "Let the main agent read my accounts", onchange: (e) => call("allowAccounts", e.target.checked) })),
-      row("Color", "Used by the ring, the orb and this panel.", h("div", { class: "swatches" }, hud.themes.map((t) =>
-        h("button", { type: "button", "data-theme": t, title: t, "aria-label": t, "aria-pressed": String(t === hud.theme), onclick: () => call("hudSet", { theme: t }) })))),
-      row("Ring size", "You can also scroll the mouse wheel over the ring.", slide("ring", 360, 680)),
-      row("Orb size", "The small orb you see when the ring is tucked away.", slide("orb", 64, 180)),
-      row("Background", "What you see through the glass.", h("select", { "aria-label": "Background", onchange: (e) => call("hudSet", { scene: e.target.value }) },
-        [["tokyo", "Tokyo in the rain"], ["clear", "My desktop"]].map(([v, n]) => h("option", { value: v, selected: hud.scene === v }, n)))),
-      row("Glass on the Claude tab", "Shows the rain behind claude.ai too. Turn it off if anything there is hard to read. Needs the Tokyo background.", flip("claudeGlass", "Glass on the Claude tab")),
-      row("See-through glass", "How much of your desktop shows through. Turn it down if text is hard to read.", slide("glass", 0, 64)),
-      row("Always on top", "Keeps the ring and orb above other windows.", flip("onTop", "Always on top")),
-      row("Shrink when I use another app", "The ring turns into the small orb. Click the orb to open it again.", flip("autoShrink", "Shrink when I use another app")),
-      row("Position", "Drag the ring or orb anywhere. This puts it back on the left.", btn("Reset position", () => call("hudReset"))),
-      row("Open when the computer starts", "Homebase opens by itself after you sign in to Windows.",
-        h("input", { type: "checkbox", checked: S.opensAtStartup, "aria-label": "Open when the computer starts", onchange: (e) => call("setStartup", e.target.checked) })),
-      S.hasKey
-        ? row("Claude API key", "Saved and encrypted by Windows for your account.", confirmBtn("Remove key", "Remove the key?", () => call("forgetKey")))
-        : row("Claude API key", "The agents use this to think. It is billed by use, separately from a Claude subscription. You can set a spending limit where you create the key.", btn("Get a key", () => call("openKeySite")), key, save),
-      row("Main agent", "The one you talk to.", pick("mainModel")),
-      row("Helpers", "Research, App ideas and Money.", pick("helperModel")),
-      h("p", { class: "muted small after" }, `Version ${S.version}. Closing the window keeps your helpers working. To quit, right-click the ring or orb.`));
-  };
-  refresh();
-}
-
-const VIEWS = { home: viewHome, claude: viewClaude, tasks: viewTasks, calendar: viewCalendar, email: viewEmail, social: viewSocial, videos: viewVideos, spanish: viewSpanish, research: viewResearch, ideas: viewIdeas, money: viewMoney, pc: viewPc, settings: viewSettings };
+const VIEWS = { home: viewHome, claude: viewClaude, tasks: viewTasks, calendar: viewCalendar, email: viewEmail, social: viewSocial, videos: viewVideos, spanish: viewSpanish, research: viewResearch, ideas: viewIdeas, money: viewMoney, pc: viewPc, build: viewChange, settings: viewSettings };
 
 // ---------- start ----------
 
+const extra = new CSSStyleSheet(); // styling the person asked for, on top of the app's own
+document.adoptedStyleSheets = [extra];
+let styled = "";
+let dressed = "";
 function dress() {
   document.documentElement.dataset.theme = S.hud.theme;
   document.documentElement.style.setProperty("--solid", `${100 - S.hud.glass}%`);
   const tokyo = S.hud.scene === "tokyo" && rainWorks;
   document.body.classList.toggle("tokyo", tokyo);
   $rain.hidden = !tokyo;
+  wear(S.design.vars);
+  document.documentElement.style.setProperty("--zoom", S.design.textSize / 100);
+  if (styled !== S.design.css) extra.replaceSync((styled = S.design.css));
+  const look = JSON.stringify([S.hud.theme, S.design]);
+  if (dressed !== look) {
+    dressed = look;
+    placeCore();
+    core.dress();
+    hologram?.dress();
+  }
 }
 const $rain = document.getElementById("rain");
 let rainWorks = false; // until it is ready to draw
-/** Where the glass is right now, for the rain to be drawn on. */
-const panes = () => [...document.querySelectorAll("#bar, main:not(:has(.home)), .home .talk, .home .today")].map((el) => {
-  let [x, y] = [0, 0];
-  for (let e = el; e; e = e.offsetParent) [x, y] = [x + e.offsetLeft, y + e.offsetTop];
-  return { x, y, w: el.offsetWidth, h: el.offsetHeight, r: el.id === "bar" ? 26 : 22, turn: el.matches(".today") ? (9 * Math.PI) / 180 : 0 };
+const panes = () => [{ x: 0, y: 0, w: innerWidth, h: innerHeight, r: 2 }];
+/** The thin line around the sheet, with its two cut corners. */
+function outline() {
+  const [w, d, cut] = [innerWidth, innerHeight, 30];
+  document.querySelector("#frame path").setAttribute("d",
+    `M14.5 14.5H${w - 14.5 - cut}L${w - 14.5} ${14.5 + cut}V${d - 14.5}H${14.5 + cut}L14.5 ${d - 14.5 - cut}Z`);
+}
+addEventListener("resize", () => {
+  outline();
+  placeCore();
 });
 const rainReady = (ok) => {
   rainWorks = ok;
@@ -914,8 +776,9 @@ const rainReady = (ok) => {
 };
 Rain.start($rain, panes, window.SCENE).then(rainReady);
 $rain.addEventListener("rainlost", () => rainReady(false));
-/** The panes float in from further away each time the panel opens. */
+/** The sheet floats in from further away each time the panel opens. */
 const arrive = () => {
+  hologram?.appear();
   document.body.classList.remove("arrive");
   if (document.hidden) return;
   void document.body.offsetWidth; // restarts the animation
@@ -932,14 +795,18 @@ for (const el of document.querySelectorAll(".edge")) {
 }
 
 api.onState((s) => {
+  const only = S && withoutSpeech(S) === withoutSpeech(s);
   S = s;
+  drawSpeech();
+  if (only) return;
   dress();
+  if (!tabName(tab)) return go("home"); // its page was just removed
   for (const j of S.jobs) if (j.status !== "running") delete live[j.id];
   drawNav();
   refresh();
 });
 api.onDelta(({ target, text }) => {
-  live[target] = (live[target] ?? "") + text;
+  live[target] = ((live[target] ?? "") + text).replace(/<\/?es>/g, "");
   const chat = document.querySelector(".chat");
   const atEnd = chat && chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80;
   drawLive(target);
@@ -949,11 +816,24 @@ api.onStats((p) => {
   PC = p;
   if (tab === "pc") refresh();
 });
-api.onOpen((id) => id !== tab && go(id));
-setInterval(() => S && tab === "home" && refresh(), 60e3);
+api.onLevel((n) => {
+  core.level(n);
+  hologram?.level(n);
+});
+api.onOpen((id, detail) => {
+  if (detail?.stop) return document.querySelectorAll(".player video").forEach((v) => v.pause());
+  if (id !== tab || detail) go(id, detail);
+});
+setInterval(() => {
+  if (!S) return;
+  if (tab === "home") refresh();
+  core.draw();
+}, 20e3);
 (async () => {
   S = await call("state");
   dress();
+  outline();
+  drawSpeech();
   arrive();
-  go("home");
+  go(tabName(S.design.startTab) ? S.design.startTab : "home");
 })();
