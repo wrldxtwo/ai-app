@@ -86,6 +86,7 @@ Section
   Delete "$INSTDIR\resources\default_app.asar"
   SetOutPath "$INSTDIR\resources"
   File "..\dist\win-unpacked\resources\app.asar"
+  File /r "..\dist\win-unpacked\resources\app.asar.unpacked"
   SetOutPath "$INSTDIR"
   File "icon.ico"
 !else

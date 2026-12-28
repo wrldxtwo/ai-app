@@ -6,8 +6,8 @@
   --line: color-mix(in srgb, var(--accent) 27%, transparent);
 }
 :root, [data-theme=rain] {
-  --accent: #b4e2f5; --glow: #5aa6c9; --on-accent: #06202c; --second: #ff9cc4;
-  --bg: #07121a; --panel: #10212d; --text: #f6fbfe; --muted: #c6d8e2; --warn: #ffcb94; --bad: #ffb0aa;
+  --accent: #8fdcf7; --glow: #3fa3cf; --on-accent: #04202d; --second: #ffbf69;
+  --bg: #050d14; --panel: #10212d; --text: #f6fbfe; --muted: #b3c9d6; --warn: #ffcb94; --bad: #ffb0aa;
 }
 [data-theme=blue] {
   --accent: #74c8ff; --glow: #1f86ff; --on-accent: #02142b;

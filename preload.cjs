@@ -10,5 +10,11 @@ contextBridge.exposeInMainWorld("homebase", {
   onDelta: (fn) => ipcRenderer.on("delta", (_e, d) => fn(d)),
   onStats: (fn) => ipcRenderer.on("stats", (_e, s) => fn(s)),
   onClaudeProblem: (fn) => ipcRenderer.on("claude-problem", (_e, text) => fn(text)),
-  onOpen: (fn) => ipcRenderer.on("open-tab", (_e, tab) => fn(tab)),
+  onOpen: (fn) => ipcRenderer.on("open-tab", (_e, tab, detail) => fn(tab, detail)),
+  // Sound. Only the ring's window uses the microphone and the speakers.
+  mic: (samples) => ipcRenderer.send("mic", samples),
+  level: (n) => ipcRenderer.send("level", n),
+  onLevel: (fn) => ipcRenderer.on("level", (_e, n) => fn(n)),
+  onAudio: (fn) => ipcRenderer.on("audio", (_e, a) => fn(a)),
+  onHush: (fn) => ipcRenderer.on("hush", () => fn()),
 });

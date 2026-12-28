@@ -10,6 +10,7 @@ const STEP = 360 / SEGMENTS.length;
 let S = null;
 let pc = null;
 let mode = null;
+let dressed = "";
 let reach = 262; // clickable radius in drawing units
 
 function svg(tag, props = {}, ...kids) {
@@ -48,8 +49,7 @@ const defs = () => svg("defs", {},
   gradient("hot", [[0.4, "var(--glow)", 0.35], [1, "var(--accent)", 0.6]]),
   gradient("pool", [[0, "var(--glow)", 0.32], [0.6, "var(--glow)", 0.16], [1, "var(--glow)", 0.05]]),
   gradient("ball", [[0, "var(--glow)", 0.75], [0.26, "var(--glow)", 0.3], [mode === "orb" ? 0.85 : 0.41, "var(--accent)", 0.3]]),
-  linear("sheen", 0.7, 1, [[0, 0.24], [0.4, 0.03], [1, 0.07]]),
-  linear("shine", 0, 1, [[0, 0.24], [1, 0]]));
+  linear("sheen", 0.7, 1, [[0, 0.24], [0.4, 0.03], [1, 0.07]]));
 
 const agentJobs = (id) => S.jobs.filter((j) => j.agent === id);
 function reading(id) {
@@ -85,7 +85,8 @@ const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() +
 const clock = () => new Date().toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 const activity = () => {
   const n = S.jobs.filter((j) => j.status === "running").length;
-  return S.mainBusy ? "Thinking" : n ? `${n} ${n === 1 ? "job" : "jobs"} running` : "Main agent";
+  if (S.voice.on && S.voice.state !== "waiting") return VOICE_WORDS[S.voice.state];
+  return S.mainBusy ? "Working on it" : n ? `${n} ${n === 1 ? "job" : "jobs"} running` : S.voice.on ? `Say “${S.voice.name[0].toUpperCase()}${S.voice.name.slice(1)}”` : "Main agent";
 };
 
 // ---------- drawing ----------
@@ -97,6 +98,12 @@ const open = (tab) => api.call("openTab", tab);
 /** The misted window view, as a still picture so the ring costs next to nothing to draw. */
 const view = (r) => svg("image", { href: "scene-mist.jpg", x: C - r * 1.8, y: C - r * 1.02, width: r * 3.6, height: r * 2.04, preserveAspectRatio: "xMidYMid slice" });
 const roundView = (r) => svg("g", { class: "scene" }, svg("clipPath", { id: "round" }, svg("circle", { cx: C, cy: C, r })), svg("g", { "clip-path": "url(#round)" }, view(r)));
+
+const $voice = document.createElement("canvas");
+$voice.className = "voice";
+$voice.setAttribute("aria-hidden", "true");
+const core = makeCore($voice);
+core.detail(0);
 
 function drawRing() {
   const outer = layer("spin");
@@ -122,17 +129,16 @@ function drawRing() {
       svg("path", { class: "sheen", d: wedge(mid, 122, 237, 9) }), svg("path", { class: "lit", d: arc(236, mid - 12, mid + 12) }), icon(id, 29, [x, y - 19]), label("", x, y + 15, name), label("value", x, y + 31, "")));
   });
   const front = layer("front");
-  front.append(svg("g", { class: "core", tabindex: 0, role: "button", "aria-label": "Home, talk to the main agent", ...press(() => open("home")) },
+  front.append(svg("g", { class: "core", tabindex: 0, role: "button", "aria-label": "Home, talk to the main agent", ...press(() => (open("home"), S.voice.on && api.call("voiceTalk"))) },
     svg("circle", { class: "halo", cx: C, cy: C, r: 98 }), roundView(98), svg("circle", { class: "tint", cx: C, cy: C, r: 98 }), svg("circle", { class: "ball", cx: C, cy: C, r: 98 }), svg("circle", { class: "rim", cx: C, cy: C, r: 98 }),
-    svg("ellipse", { class: "shine", cx: C, cy: C - 62, rx: 58, ry: 27 }),
-    label("word", C, C - 29, "Homebase"), label("time", C, C + 8, ""), label("state", C, C + 34, "")));
+    label("time", C, C + 6, ""), label("state", C, C + 29, "")));
   const [sx, sy] = at(45, 262);
   face.append(svg("g", { class: "shrink", tabindex: 0, role: "button", "aria-label": "Shrink to the small orb", ...press(() => api.call("hudMode", "orb")) },
     svg("circle", { cx: sx, cy: sy, r: 15 }), icon("shrink", 15, [sx, sy])));
   const [gx, gy] = at(-45, 262);
   face.append(svg("g", { class: "shrink", "data-id": "settings", tabindex: 0, role: "button", "aria-label": "Settings", ...press(() => open("settings")) },
     svg("circle", { cx: gx, cy: gy, r: 15 }), icon("settings", 16, [gx, gy])));
-  $hud.replaceChildren(back, outer, face, inner, front);
+  $hud.replaceChildren(back, outer, face, inner, $voice, front);
   reach = 272;
 }
 
@@ -140,9 +146,9 @@ function drawOrb() {
   const face = layer("face", defs());
   face.append(svg("g", { class: "core", tabindex: 0, role: "button", "aria-label": "Open the ring", ...press(() => api.call("hudMode", "ring")) },
     svg("circle", { class: "rim soft", cx: C, cy: C, r: 214 }), roundView(206), svg("circle", { class: "tint", cx: C, cy: C, r: 206 }), svg("circle", { class: "ball", cx: C, cy: C, r: 206 }), svg("circle", { class: "rim", cx: C, cy: C, r: 206 }),
-    svg("ellipse", { class: "shine", cx: C, cy: C - 128, rx: 126, ry: 62 }), label("time", C, C + 40, "")));
+    label("time", C, C + 34, "")));
   const turning = layer("spin back", svg("path", { class: "arc", d: arc(240, 0, 100) }), svg("path", { class: "arc warm", d: arc(240, 130, 160) }), svg("path", { class: "arc", d: arc(240, 200, 320) }));
-  $hud.replaceChildren(face, turning);
+  $hud.replaceChildren(face, $voice, turning);
   reach = 250;
 }
 
@@ -154,6 +160,13 @@ function update() {
     mode = S.hud.mode;
     (mode === "orb" ? drawOrb : drawRing)();
   }
+  const look = `${S.hud.theme} ${mode}`;
+  if (dressed !== look) {
+    dressed = look;
+    core.dress();
+  }
+  core.set(coreData(S));
+  Sound.listen(S.voice.on);
   const busy = S.mainBusy || S.jobs.some((j) => j.status === "running");
   $hud.className = `${mode}${S.hud.scene === "tokyo" ? " tokyo" : ""}${busy ? " busy" : ""}`;
   // The orb is small, so it shows hours and minutes without AM or PM.
@@ -221,6 +234,12 @@ api.onState((s) => {
   S = s;
   update();
 });
+api.onAudio(Sound.play);
+api.onHush(Sound.hush);
+Sound.onLevel = (n) => {
+  core.level(n);
+  if (S.voice.state !== "waiting") api.level(n);
+};
 api.onStats((p) => {
   pc = p;
   update();

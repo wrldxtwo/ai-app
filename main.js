@@ -1,4 +1,4 @@
-import { app, BrowserWindow, WebContentsView, Menu, Notification, Tray, dialog, ipcMain, nativeImage, nativeTheme, protocol, safeStorage, screen, shell } from "electron";
+import { app, BrowserWindow, WebContentsView, Menu, Notification, Tray, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, protocol, safeStorage, screen, session, shell, utilityProcess } from "electron";
 import Anthropic from "@anthropic-ai/sdk";
 import fs from "node:fs";
 import path from "node:path";
@@ -12,6 +12,9 @@ import { serviceFor } from "./lib/mail.js";
 import { PcStats } from "./lib/stats.js";
 import { HUD_DEFAULTS, THEMES, clampSize, place, placePanel, stretch } from "./lib/hud-place.js";
 import { GLASS_CSS, glass } from "./lib/claude-look.js";
+import { Commands } from "./lib/commands.js";
+import { NAMES, Voice } from "./lib/voice.js";
+import { DEFAULT_SPANISH, ENGLISH, TALK, VOICES, VoicePack } from "./lib/voice-pack.js";
 import { BANK_SITE, claimSetupCode } from "./lib/bank.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -28,6 +31,8 @@ let beforeFill = null; // panel bounds to go back to after filling the screen
 let stats;
 let tray = null;
 let hub, store, videos, spanish, accounts;
+let pack, voice, commands;
+let pcNow = null; // latest reading of this computer
 let quitting = false;
 let pushTimer = null;
 
@@ -98,6 +103,7 @@ function fullState() {
     events: accounts.events(),
     opensAtStartup: app.getLoginItemSettings().openAtLogin,
     videoFolders: videoFolders(),
+    voice: voiceView(),
     version: app.getVersion(),
     hud: { ...hudSettings(), mode: hudMode, openTab: win?.isVisible() ? openTab : null, themes: THEMES },
   };
@@ -265,6 +271,22 @@ const actions = {
     hub.forgetBank();
   },
 
+  voiceSet: (patch) => changeVoice(patch),
+  voiceTalk: () => (voice.on ? voice.attend() : showWindow("settings", { at: "voice" })),
+  voiceHush: () => voice.hush(),
+  voicePlayed: (id) => voice.played(id),
+  micProblem: () => {
+    changeVoice({ on: false });
+    voiceProblem = "Homebase can't use the microphone. Plug one in, or allow it in Windows under Settings, Privacy & security, Microphone. Then turn voice on again.";
+    pushState();
+  },
+  pronounce: async (text, slow) => {
+    const { spanish: id } = voiceSettings();
+    await pack.ensure([id]);
+    voice.hush();
+    voice.say([{ lang: "es", text: String(text).slice(0, 400), speed: slow ? 0.6 : 0.9 }]);
+  },
+
   moreSpanish: () => spanish.more(),
   spanishKnown: (es, known) => spanish.setKnown(es, !!known),
   spanishSettings: (s) => spanish.configure(s),
@@ -309,6 +331,143 @@ ipcMain.handle("homebase", async (event, action, args) => {
   } catch (err) {
     return { error: err.message };
   }
+});
+
+// ---------- voice ----------
+
+const TALK_KEYS = "Control+Shift+Space";
+let engine = null; // the process that listens and speaks
+let opened = null; // resolves once it can hear
+let voiceProblem = null;
+let turningOn = false;
+
+const voiceSettings = () => ({ on: false, name: "jarvis", spanish: DEFAULT_SPANISH, ...hub.settings.voice });
+const voiceView = () => ({
+  ...voice.view(),
+  name: voiceSettings().name,
+  names: Object.keys(NAMES),
+  spanish: voiceSettings().spanish,
+  voices: VOICES.filter((v) => v.lang === "es").map((v) => ({ id: v.id, name: v.name, size: v.size, here: pack.has(v.id) })),
+  toGet: pack.size([...TALK, voiceSettings().spanish]),
+  progress: pack.progress,
+  starting: turningOn,
+  problem: voiceProblem,
+  keys: "Ctrl+Shift+Space",
+});
+
+function startEngine() {
+  if (engine) return engine;
+  const p = utilityProcess.fork(path.join(here, "voice-worker.js"), [], { serviceName: "Homebase voice" });
+  p.on("message", (m) => {
+    if (m.type === "speech") voice.speech(m.on);
+    if (m.type === "heard") voice.hear(m.text);
+    if (m.type === "audio") voice.audio(m);
+    if (m.type === "done" && m.reply === "open") opened?.resolve();
+    if (m.type === "problem") {
+      console.error("Voice:", m.text);
+      if (m.reply === "open") opened?.reject(new Error("The voice parts would not start. Restart Homebase and try again."));
+      if (m.id) voice.played(m.id);
+    }
+  });
+  p.on("exit", () => {
+    if (engine !== p) return;
+    engine = null;
+    opened?.reject(new Error("Voice stopped unexpectedly. Turn it on again."));
+    if (quitting) return;
+    voice.hush();
+    if (voice.on) {
+      changeVoice({ on: false });
+      voiceProblem = "Voice stopped unexpectedly. Turn it on again.";
+      pushState();
+    }
+  });
+  return (engine = p);
+}
+
+/** Unpacking takes a few seconds, so it gets a process of its own. */
+function unpackVoice(file, dir) {
+  return new Promise((resolve, reject) => {
+    const p = utilityProcess.fork(path.join(here, "voice-worker.js"), [], { serviceName: "Homebase unpacking" });
+    p.on("message", (m) => {
+      if (m.type === "done") resolve(undefined);
+      else reject(new Error(m.text));
+      p.kill();
+    });
+    p.on("exit", () => reject(new Error("It could not be unpacked. Try again.")));
+    p.postMessage({ type: "unpack", file, dir, reply: "unpack" });
+  });
+}
+
+function voiceFor(lang) {
+  const id = lang === "es" ? voiceSettings().spanish : ENGLISH;
+  if (!pack.has(id)) throw new Error("That voice is not here yet.");
+  return { dir: pack.folder(id), model: pack.part(id).model };
+}
+
+async function changeVoice(patch) {
+  const v = voiceSettings();
+  if (Object.hasOwn(NAMES, patch.name)) v.name = patch.name;
+  if (VOICES.some((x) => x.id === patch.spanish && x.lang === "es")) v.spanish = patch.spanish;
+  if (typeof patch.on === "boolean") v.on = patch.on;
+  hub.settings.voice = v;
+  hub.changed();
+  if (patch.spanish) await pack.ensure([v.spanish]);
+  if (patch.name && voice.on) voice.start(v.name);
+  if (patch.on === true) await turnVoiceOn();
+  if (patch.on === false) turnVoiceOff();
+}
+
+async function turnVoiceOn() {
+  if (voice.on || turningOn) return;
+  turningOn = true;
+  voiceProblem = null;
+  pushState();
+  try {
+    await pack.ensure([...TALK, voiceSettings().spanish]);
+    if (!voiceSettings().on) return; // turned off again while downloading
+    await new Promise((resolve, reject) => {
+      opened = { resolve, reject };
+      startEngine().postMessage({ type: "open", dir: pack.dir, reply: "open" });
+    });
+    if (!voiceSettings().on) return;
+    voice.start(voiceSettings().name);
+    globalShortcut.register(TALK_KEYS, () => voice.attend());
+  } catch (err) {
+    voiceProblem = err.message;
+    hub.settings.voice = { ...voiceSettings(), on: false };
+    hub.changed();
+  } finally {
+    turningOn = false;
+    pushState();
+  }
+}
+
+function turnVoiceOff() {
+  globalShortcut.unregister(TALK_KEYS);
+  voice.stop();
+  engine?.postMessage({ type: "close" });
+}
+
+/** What a spoken command may do to the windows. */
+function appCommand(what, value) {
+  if (what === "mute") changeVoice({ on: false });
+  if (what === "hide") {
+    win.hide();
+    setHudMode("orb");
+  }
+  if (what === "orb" || what === "ring") setHudMode(what);
+  if (what === "fill") {
+    showWindow();
+    fillScreen();
+  }
+  if (what === "theme") changeHud({ theme: value });
+}
+
+ipcMain.on("mic", (e, samples) => {
+  if (e.sender === hud?.webContents && voice?.on && samples instanceof Float32Array) engine?.postMessage({ type: "hear", samples });
+});
+ipcMain.on("level", (e, n) => {
+  if (e.sender === hud?.webContents && win?.isVisible()) win.webContents.send("level", Number(n) || 0);
 });
 
 function setStartup(on) {
@@ -399,6 +558,7 @@ function hudMenu() {
   const h = hudSettings();
   return Menu.buildFromTemplate([
     { label: "Talk to the main agent", click: () => showWindow("home") },
+    { label: voice.on ? "Turn off voice" : "Turn on voice", click: () => (voice.on ? changeVoice({ on: false }) : showWindow("settings", { at: "voice" })) },
     { label: hudMode === "orb" ? "Open the ring" : "Shrink to the small orb", click: () => setHudMode(hudMode === "orb" ? "ring" : "orb") },
     { type: "separator" },
     { label: "Color", submenu: THEMES.map((t) => ({ label: t[0].toUpperCase() + t.slice(1), type: "radio", checked: h.theme === t, click: () => changeHud({ theme: t }) })) },
@@ -421,7 +581,8 @@ function createHud() {
     fullscreenable: false,
     skipTaskbar: true,
     show: false,
-    webPreferences: { preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true },
+    // This window also holds the microphone and speakers, so it has to keep going in the background.
+    webPreferences: { preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, autoplayPolicy: "no-user-gesture-required", backgroundThrottling: false },
   });
   lockDown(hud);
   hud.on("close", (e) => !quitting && e.preventDefault());
@@ -562,12 +723,12 @@ function createWindow() {
   win.loadFile(path.join(here, "ui/index.html"));
 }
 
-function showWindow(tab) {
+function showWindow(tab, detail) {
   if (!win) return;
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
-  if (tab) win.webContents.send("open-tab", tab);
+  if (tab) win.webContents.send("open-tab", tab, detail);
 }
 
 function start() {
@@ -581,7 +742,13 @@ function start() {
     getClient,
     outputs: path.join(app.getPath("documents"), "Homebase"),
     listVideos: () => videos.list(),
-    onChange: pushState,
+    onChange: () => {
+      // A spoken question can end without an answer, for example when it is stopped.
+      if (voice?.waiting && !hub.mainAbort && !hub.inbox.length) voice.finish();
+      pushState();
+    },
+    onReply: (text) => voice.on && voice.say(text, { ask: text.trim().endsWith("?") }),
+    openTab: (tab) => showWindow(tab),
     onDelta: (d) => broadcast("delta", d),
     notify: (title, body, tab) => notify(title, body, tab),
   });
@@ -591,6 +758,19 @@ function start() {
     onNew: (words) => notify("New Spanish words", words.map((w) => w.es).join(" · "), "spanish"),
     generate: async (known) => (secret("claude") ? generateWords(getClient(), hub.settings.helperModel, known) : []),
   });
+  pack = new VoicePack({ dir: path.join(app.getPath("userData"), "voices"), onChange: pushState, unpack: unpackVoice });
+  commands = new Commands({ hub, spanish, accounts, videos: () => videos.list(), pc: () => pcNow, show: showWindow, app: appCommand });
+  voice = new Voice({
+    worker: (m) => startEngine().postMessage(m),
+    play: (a) => hud.webContents.send("audio", a),
+    hush: () => hud && !hud.isDestroyed() && hud.webContents.send("hush"),
+    run: (text) => commands.run(text),
+    knows: (text) => !!commands.find(text),
+    cancel: () => hub.stopMain(),
+    voiceFor,
+    onChange: pushState,
+  });
+  session.defaultSession.setPermissionRequestHandler((wc, permission, done) => done(permission === "fullscreen" || (permission === "media" && wc === hud?.webContents)));
   if (!hub.settings.startupSet && app.isPackaged) {
     setStartup(true);
     hub.settings.startupSet = true;
@@ -600,10 +780,11 @@ function start() {
   nativeTheme.themeSource = "dark"; // so claude.ai picks its dark colors when it follows the computer
   protocol.handle("media", (req) => videos.respond(req));
   Menu.setApplicationMenu(null);
-  stats = new PcStats({ onSample: (s) => broadcast("stats", s) });
+  stats = new PcStats({ onSample: (s) => broadcast("stats", (pcNow = s)) });
   stats.start();
   createWindow();
   createHud();
+  if (voiceSettings().on) turnVoiceOn();
   videos.scan(videoFolders());
 
   tray = new Tray(nativeImage.createFromPath(path.join(here, "build/icon.png")).resize({ width: 16, height: 16 }));
@@ -629,6 +810,8 @@ app.on("before-quit", () => {
   clearInterval(dragTimer);
   clearInterval(stretchTimer);
   stats?.stop();
+  globalShortcut.unregisterAll();
+  engine?.kill();
   spanish?.changed();
   if (accounts) store.save("accounts", accounts.data);
   hub?.shutdown();
