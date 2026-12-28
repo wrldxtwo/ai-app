@@ -53,6 +53,7 @@ test("due dates come off the end of a task", () => {
 test("commands do what was asked", async () => {
   const cases = [
     ["Open my calendar.", /Dentist at 2:30 PM/, ["show", "calendar"]],
+    ["opened my calendar.", /Dentist at 2:30 PM/, ["show", "calendar"]],
     ["Can you show me the Spanish tab, please?", "", ["show", "spanish"]],
     ["What time is it?", "It's 9:30 AM.", null],
     ["What's the time?", "It's 9:30 AM.", null],

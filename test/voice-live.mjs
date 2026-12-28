@@ -32,6 +32,9 @@ head.writeUInt32LE(RATE * 2, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(
 fs.writeFileSync(wav, Buffer.concat([head, pcm]));
 
 fs.cpSync(kept, path.join(dir, "voices"), { recursive: true });
+// Without this, a built copy would set itself to open with Windows.
+fs.mkdirSync(path.join(dir, "data"));
+fs.writeFileSync(path.join(dir, "data", "state.json"), JSON.stringify({ settings: { startupSet: true } }));
 const args = [`--user-data-dir=${dir}`, "--mute-audio", "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", `--use-file-for-fake-audio-capture=${wav}%noloop`];
 const app = await _electron.launch(process.env.APP ? { executablePath: process.env.APP, args } : { args: [".", ...args] });
 await app.firstWindow();
