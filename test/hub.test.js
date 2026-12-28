@@ -168,3 +168,22 @@ test("it looks only while answering the person, and the picture never reaches th
   await until(() => idle(hub) && JSON.stringify(hub.main.messages).includes("only look when the person"));
   assert.equal(looked, 1);
 });
+
+test("a meal is worked out in a request of its own, and the main agent can add to the same list", async (t) => {
+  const { Food } = await import("../lib/food.js");
+  const meal = { foods: [{ name: "Toast", portion: "2 slices", calories: 160, protein: 6, carbs: 28, fat: 2 }] };
+  let food;
+  const { api, hub, store } = await setup(t, (b) => {
+    if (!isMain(b)) return [text(JSON.stringify(meal))];
+    if (last(b).includes("tool_result")) return [text("Added.")];
+    return [use("log_food", { name: "Egg", calories: 70, protein: 6, carbs: 0, fat: 5, estimate: true })];
+  });
+  food = new Food({ store, onChange: () => {}, ask: (q) => hub.ask(q) });
+  hub.food = food;
+  await food.estimate({ image: "UElDVFVSRQ==" });
+  assert.equal(api.seen[0].body.output_config.format.type, "json_schema");
+  hub.send("I had an egg");
+  await until(() => idle(hub) && food.day().eaten.length === 2);
+  assert.equal(food.day().total.calories, 230);
+  assert.ok(!JSON.stringify(hub.main).includes("UElDVFVSRQ"));
+});

@@ -731,7 +731,7 @@ function viewMoney() {
   refresh();
 }
 
-const VIEWS = { home: viewHome, claude: viewClaude, tasks: viewTasks, calendar: viewCalendar, email: viewEmail, social: viewSocial, videos: viewVideos, spanish: viewSpanish, research: viewResearch, ideas: viewIdeas, money: viewMoney, pc: viewPc, build: viewChange, settings: viewSettings };
+const VIEWS = { home: viewHome, claude: viewClaude, tasks: viewTasks, calendar: viewCalendar, food: viewFood, email: viewEmail, social: viewSocial, videos: viewVideos, spanish: viewSpanish, research: viewResearch, ideas: viewIdeas, money: viewMoney, pc: viewPc, build: viewChange, settings: viewSettings };
 
 // ---------- start ----------
 

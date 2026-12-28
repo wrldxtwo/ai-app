@@ -44,13 +44,13 @@ function viewHome() {
   if (beam) talk.replaceChildren($holo);
   const around = h("div", { class: beam ? "around projected" : "around" }, talk, Object.values(facts));
 
-  const add = h("input", { type: "text", class: "fill", placeholder: "Add a task", "aria-label": "Add a task",
+  const add = h("input", { type: "text", class: "fill", placeholder: "Add a task for today", "aria-label": "Add a task for today",
     onkeydown: async (e) => {
-      if (e.key === "Enter" && add.value.trim() && (await tryCall("addTask", add.value)).ok) add.value = "";
+      if (e.key === "Enter" && add.value.trim() && (await tryCall("addForToday", add.value)).ok) add.value = "";
     } });
   const tasks = h("div", { class: "list" });
   const other = h("section");
-  const today = h("aside", { class: "today" }, h("section", {}, tasks, h("div", { class: "row after" }, add)), other);
+  const today = h("aside", { class: "today" }, h("section", {}, h("h2", {}, "Today"), tasks, h("div", { class: "row after" }, add)), other);
 
   const top = h("div", { class: "top" });
   const chat = chatPane(() => S.hasKey
@@ -96,7 +96,7 @@ function viewHome() {
     const hour = now.getHours();
     const hello = hour < 5 ? "Hello" : hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
     const date = now.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
-    top.replaceChildren(h("h1", {}, hello), h("p", {}, beam ? `${date}, ${showTime(now)}` : date));
+    top.replaceChildren(h("h1", {}, hello), h("p", {}, beam ? `${date}, ${showTime(now)}` : date), foodLine());
     time.textContent = showTime(now);
     state.textContent = S.voice.on ? VOICE_WORDS[S.voice.state] : "";
     if (beam !== (S.hud.hologram && !!hologram)) return go("home");
@@ -104,8 +104,10 @@ function viewHome() {
 
     const open = S.tasks.filter((t) => !t.done).sort(byDue);
     drawFacts(open);
-    tasks.replaceChildren(...open.slice(0, 2).map(taskRow),
-      ...(open.length > 2 ? [btn(`${open.length - 2} more`, () => go("tasks"), "quiet")] : []));
+    const due = open.filter((t) => t.due && t.due <= localDay());
+    const rest = open.length - Math.min(due.length, 5);
+    tasks.replaceChildren(...(due.length ? due.slice(0, 5).map(taskRow) : [h("p", { class: "muted" }, S.tasks.some((t) => t.done && t.due === localDay()) ? "Everything for today is done." : "Nothing due today.")]),
+      ...(rest ? [btn(due.length > 5 ? `${rest} more` : `${rest} for later or without a date`, () => go("tasks"), "quiet")] : []));
     const w = S.spanish.words.find((x) => !x.known);
     other.replaceChildren(...(w ? [h("div", { class: "row" }, hearButton(w.es),
       h("div", { class: "fill" }, h("div", { lang: "es" }, w.es), h("div", { class: "muted small" }, w.en)), btn("Practice", () => go("spanish"), "quiet"))] : []));

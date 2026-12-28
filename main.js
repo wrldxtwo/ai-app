@@ -12,9 +12,11 @@ import { serviceFor } from "./lib/mail.js";
 import { PcStats } from "./lib/stats.js";
 import { HUD_DEFAULTS, THEMES, clampSize, place, placePanel, stretch } from "./lib/hud-place.js";
 import { GLASS_CSS, glass } from "./lib/claude-look.js";
-import { Commands } from "./lib/commands.js";
+import { Commands, dueIn } from "./lib/commands.js";
 import { Design } from "./lib/design.js";
 import { ClaudeCode } from "./lib/claude-code.js";
+import { Food } from "./lib/food.js";
+import { explain } from "./lib/loop.js";
 import { HeldKey } from "./lib/hold.js";
 import { copyCard, findCards, readCard } from "./lib/offload.js";
 import { Skills } from "./lib/skills.js";
@@ -38,7 +40,7 @@ let beforeFill = null; // panel bounds to go back to after filling the screen
 let stats;
 let tray = null;
 let hub, store, videos, spanish, accounts, design;
-let pack, voice, commands, senses, skills, code;
+let pack, voice, commands, senses, skills, code, food;
 let codeState = { installed: false, signedIn: false };
 let pcNow = null; // latest reading of this computer
 let quitting = false;
@@ -121,6 +123,7 @@ function fullState() {
     apiKey: !!secret("claude"),
     code: codeState,
     skills: skills.list(),
+    food: food.view(),
     bankLinked: !!secret("bank"),
     accounts: accounts.view(),
     events: accounts.events(),
@@ -205,6 +208,29 @@ const actions = {
   },
 
   addTask: (text, due) => hub.addTask(String(text), due),
+  /** From Home, where a task without a day is meant for today. */
+  addForToday: (said) => {
+    const now = new Date();
+    const { text, due } = dueIn(String(said), now);
+    return hub.addTask(text || String(said), due ?? dueIn("x today", now).due);
+  },
+  eat: async ({ picture = null, text = "" }) => {
+    let image = null;
+    if (picture === "camera") image = (await senses.look("camera")).image;
+    else if (picture) {
+      if (!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(picture) || picture.length > 8e6) throw new Error("That picture can't be used.");
+      image = picture.slice(picture.indexOf(",") + 1);
+    }
+    try {
+      return (await food.estimate({ image, text })).length;
+    } catch (err) {
+      throw new Error(explain(err));
+    }
+  },
+  foodAdd: (f) => food.add({ ...f, guess: false }).id,
+  foodUpdate: (id, patch) => food.update(id, patch).id,
+  foodRemove: (id) => food.remove(id),
+  foodGoals: (g) => food.setGoals(g),
   updateTask: (id, patch) => hub.updateTask(id, patch),
   removeTask: (id) => hub.removeTask(id),
 
@@ -996,6 +1022,7 @@ function start() {
   videos = new VideoLibrary();
   accounts = new Accounts({ store, secrets: { get: secret, set: setSecret }, onChange: pushState });
   design = new Design({ settings: () => hub.settings, changed: () => hub.changed(), look: hudSettings, setLook: changeHud });
+  food = new Food({ store, onChange: pushState, ask: (q) => hub.ask(q) });
   skills = new Skills({ settings: () => hub.settings, changed: () => hub.changed() });
   code = new ClaudeCode({ folder: path.join(app.getPath("userData"), "claude-code") });
   senses = new Senses({ settings: () => hub.settings, changed: () => hub.changed(), onChange: pushState, screen: takeScreen, camera: takePhoto });
@@ -1004,6 +1031,7 @@ function start() {
     design,
     senses,
     skills,
+    food,
     styles: () => ["theme.css", "style.css"].map((f) => fs.readFileSync(path.join(here, "ui", f), "utf8")).join("\n"),
     accounts,
     getClient,
@@ -1026,7 +1054,7 @@ function start() {
     generate: async (known) => (canThink() ? generateWords(getClient(), hub.settings.helperModel, known) : []),
   });
   pack = new VoicePack({ dir: path.join(app.getPath("userData"), "voices"), onChange: pushState, unpack: unpackVoice });
-  commands = new Commands({ hub, design, spanish, accounts, videos: () => videos.list(), pc: () => pcNow, show: showWindow, app: appCommand, skills: () => skills.list(), card: cardFound, copyCard: copyCards });
+  commands = new Commands({ hub, design, spanish, accounts, videos: () => videos.list(), pc: () => pcNow, show: showWindow, app: appCommand, food, skills: () => skills.list(), card: cardFound, copyCard: copyCards });
   voice = new Voice({
     worker: (m) => startEngine().postMessage(m),
     play: (a) => hud.webContents.send("audio", a),

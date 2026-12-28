@@ -23,6 +23,6 @@ export function rig() {
   const accounts = { events: () => [{ day: "2026-12-28", title: "Dentist", start, end: start + 36e5 }], view: () => ({ calendars: [{}], mail: [{ messages: [{ unread: true, at: 1, from: "Mia", subject: "Lunch" }] }] }) };
   const look = { theme: "rain", scene: "tokyo", glass: 10, ring: 520, orb: 96 };
   const design = new Design({ settings: () => hub.settings, changed: () => {}, look: () => look, setLook: (p) => Object.assign(look, p) });
-  const c = new Commands({ hub, design, spanish, accounts, now: () => NOW, videos: () => [{ id: "v1", name: "mail-from-tomorrow-small" }, { id: "v2", name: "inthistown-ep1" }], pc: () => ({ cpu: 12, ram: { used: 4, total: 16 }, disk: null }), show: (...a) => did.push(["show", ...a]), app: (...a) => did.push(["app", ...a]), skills: () => [{ id: "s", name: "Morning brief" }], card: () => ({ files: 3, size: "2 GB" }), copyCard: () => did.push(["copy"]) });
+  const c = new Commands({ hub, design, spanish, accounts, now: () => NOW, videos: () => [{ id: "v1", name: "mail-from-tomorrow-small" }, { id: "v2", name: "inthistown-ep1" }], pc: () => ({ cpu: 12, ram: { used: 4, total: 16 }, disk: null }), show: (...a) => did.push(["show", ...a]), app: (...a) => did.push(["app", ...a]), food: { goals: { calories: 2000 }, day: () => ({ eaten: [1], total: { calories: 640, protein: 40, carbs: 60, fat: 20 } }) }, skills: () => [{ id: "s", name: "Morning brief" }], card: () => ({ files: 3, size: "2 GB" }), copyCard: () => did.push(["copy"]) });
   return { c, hub, did, words, design, look };
 }
