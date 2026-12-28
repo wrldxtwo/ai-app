@@ -12,6 +12,9 @@ const Sight = (() => {
       const video = document.createElement("video");
       Object.assign(video, { muted: true, srcObject: stream });
       await video.play();
+      // Until a camera delivers, the video is a blank dot of 2 by 2.
+      for (let i = 0; video.videoWidth < 16 && i < 50; i++) await new Promise((r) => setTimeout(r, 100));
+      if (video.videoWidth < 16) throw new Error("The camera gave no picture.");
       await new Promise((r) => setTimeout(r, 900)); // cameras start dark and need a moment to adjust
       const c = document.createElement("canvas");
       Object.assign(c, { width: video.videoWidth, height: video.videoHeight });

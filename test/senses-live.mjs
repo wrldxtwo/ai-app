@@ -55,7 +55,8 @@ console.log(JSON.stringify({ off, seen, camera, sound, pictures, problems }, nul
 const checks = {
   "refuses while it is off": /Could not look/.test(off) && /Eyes and ears/.test(off),
   "sees the screen": seen === "Looked." && pictures[0]?.jpeg && pictures[0].bytes > 5000,
-  "sees through the camera": camera === "Looked." && pictures[1]?.jpeg,
+  // The pretend camera delivers nothing on some computers. A blank picture must then never reach Claude.
+  "sees through the camera, or says it can't": camera === "Looked." ? pictures[1]?.bytes > 5000 : /camera could not be used/.test(camera) && pictures.length === 1,
   "opens the computer's sound": hearing,
   "closes it again": quiet,
   "keeps no picture": !/\/9j\/4AAQ/.test(saved),
