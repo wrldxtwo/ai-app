@@ -79,8 +79,8 @@ function viewFood() {
       return h("div", {}, h("span", { class: "muted small" }, name), h("b", {}, `${n.toLocaleString()}${unit}`), h("span", { class: "muted small" }, goal ? `of ${goal.toLocaleString()}${unit}` : "no goal set"),
         svg("svg", { class: "meter", viewBox: "0 0 100 6", preserveAspectRatio: "none", "aria-hidden": "true" }, svg("rect", { width: 100, height: 6 }), svg("rect", { class: "value", width: goal ? Math.min(1, n / goal) * 100 : 0, height: 6 })));
     }));
-    // Someone may be typing in an open row, so the list is only drawn again when the food itself changes.
-    const now = JSON.stringify(S.food.eaten);
+    // Someone may be typing in an open row, so the list is only drawn again when the food or the day changes.
+    const now = JSON.stringify([localDay(), S.food.eaten]);
     if (now === shown) return;
     shown = now;
     const open = [...list.querySelectorAll("details[open]")];

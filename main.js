@@ -16,7 +16,7 @@ import { Commands, dueIn } from "./lib/commands.js";
 import { Design } from "./lib/design.js";
 import { ClaudeCode } from "./lib/claude-code.js";
 import { Food } from "./lib/food.js";
-import { explain } from "./lib/loop.js";
+import { AgentError, explain } from "./lib/loop.js";
 import { HeldKey } from "./lib/hold.js";
 import { copyCard, findCards, readCard } from "./lib/offload.js";
 import { Skills } from "./lib/skills.js";
@@ -98,7 +98,7 @@ async function checkCode() {
 function getClient() {
   if (thinksWithCode()) return code;
   const apiKey = secret("claude");
-  if (!apiKey) throw new Error("Add your Claude API key in Settings first. The agents need it to work.");
+  if (!apiKey) throw new AgentError("Connect Claude first, in Settings under Agents: your own Claude Code, or an API key.");
   return new Anthropic({ apiKey });
 }
 
