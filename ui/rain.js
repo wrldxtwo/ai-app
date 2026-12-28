@@ -63,7 +63,7 @@ const Rain = (() => {
     color = vec4(c, 1.) * inside;
   }`;
 
-  let gl, canvas, u, ready = false, timer = null, layout = () => [];
+  let gl, canvas, u, ready = false, timer = null, sharpest = 1.5, layout = () => [];
   const still = matchMedia("(prefers-reduced-motion: reduce)");
   const began = performance.now();
 
@@ -87,7 +87,7 @@ const Rain = (() => {
 
   function draw() {
     if (!ready || canvas.hidden || document.hidden) return;
-    const scale = Math.min(devicePixelRatio, 1.5);
+    const scale = Math.min(devicePixelRatio, sharpest);
     const [w, h] = [Math.round(innerWidth * scale), Math.round(innerHeight * scale)];
     if (canvas.width !== w || canvas.height !== h) Object.assign(canvas, { width: w, height: h });
     gl.viewport(0, 0, w, h);
@@ -108,8 +108,9 @@ const Rain = (() => {
   }
 
   /** Resolves to false when this computer can't draw it, so the caller can use plain glass. */
-  async function start(el, panes, scene) {
+  async function start(el, panes, scene, { scale = 1.5, wait = 33 } = {}) {
     canvas = el;
+    sharpest = scale;
     layout = panes;
     try {
       gl = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false, powerPreference: "low-power" });
@@ -147,7 +148,7 @@ const Rain = (() => {
     // 30 pictures a second while in use, 8 while another app has the focus, none while hidden.
     const run = () => {
       clearInterval(timer);
-      if (!document.hidden && !still.matches) timer = setInterval(draw, document.hasFocus() ? 33 : 125);
+      if (!document.hidden && !still.matches) timer = setInterval(draw, document.hasFocus() ? wait : 125);
       draw();
     };
     for (const e of ["focus", "blur"]) addEventListener(e, run);

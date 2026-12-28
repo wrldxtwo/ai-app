@@ -76,8 +76,8 @@ function makeCore(canvas) {
     const inner = 0.72 + (1 - detail) * 0.22;
     const spin = still.matches ? 0 : now / 1000;
     d.helpers.forEach((state, i) => {
-      const a = -Math.PI / 2 + (i / 3) * TAU + 0.08;
-      const b = a + TAU / 3 - 0.16;
+      const a = -Math.PI / 2 + (i / d.helpers.length) * TAU + 0.08;
+      const b = a + TAU / d.helpers.length - 0.16;
       arc(R * inner, a, b, 2 * px, state === "trouble" ? color.second : color.accent, state === "trouble" ? 0.9 : 0.24);
       if (state === "running") {
         const p = a + ((spin * 0.5 + i * 0.3) % 1) * (b - a - 0.4);

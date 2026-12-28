@@ -24,3 +24,12 @@ Windows desktop app: tasks, videos, Spanish words, and a main agent that runs th
 - Eyes and ears: `lib/senses.js` decides what may be looked at or listened to (all off at first, three pictures per message, only while answering the person). `takeScreen` and `takePhoto` in `main.js` take the pictures, `Hub.describe` turns each into words so none is saved, and `ui/sight.js` opens the camera and the computer's own sound (Windows only).
 - Thinking: `getClient()` in `main.js` returns either an API client (`lib/loop.js` runs the agent) or `lib/claude-code.js`, which runs the person's own unmodified Claude Code with `claude -p` and offers Homebase's tools to it over a local MCP server. It is for the person's own use with their own sign-in: a copy of Homebase given to other people should use API keys (see code.claude.com/docs/en/legal-and-compliance).
 - `lib/hold.js` is hold-to-talk, `lib/skills.js` the saved skills, and `lib/offload.js` copies camera cards without changing them.
+
+## Phone version
+
+`phone/` is Homebase for an iPhone: a private Claude artifact (a page on claude.ai) with the same look, opened in the Claude app or Safari. `node tools/build-phone.mjs` puts it together in `dist/phone`, sharing the hologram, rings, rain, colors and Spanish words with `ui/` and `lib/`; `node test/phone.mjs` clicks through it with stand-ins (needs Playwright).
+
+- Tasks, conversation, words and settings are kept in the artifact's database, under the person's own private path (`phone/store.js`). They are separate from the desktop app's data.
+- The main agent and helpers (`phone/agent.js`) run on the person's own Claude plan, with no API key, and only while the page is open. Calendar and email come from their Google Calendar and Gmail connectors, view-only. After the agent has looked at either, it can't start a web job in the same turn.
+- The artifact has to declare `db`, `user`, `sample` (with web search), `tts`, `ui`, and `mcp` for `Google Calendar: list_events` and `Gmail: search_threads, get_thread`.
+- Videos go in `phone/videos` (not in Git), 720p and under 10 MB each: `name.mp4`, `name.jpg`, and a `videos.json` list of `file`, `title` and `size`.
