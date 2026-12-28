@@ -47,6 +47,10 @@ function hear(samples, source) {
     ear.speaking = now;
     port.postMessage({ type: "speech", on: now, source });
   }
+  write(ear, source);
+}
+
+function write(ear, source) {
   while (!ear.vad.isEmpty()) {
     // Electron can't share memory with the recognizer, so pieces are copied (the `false`).
     const piece = ear.vad.front(false).samples;
@@ -78,6 +82,16 @@ const jobs = {
   close: ({ source }) => {
     ears.delete(source);
     if (!ears.size) words = null;
+  },
+  /** Writes down what was being said without waiting for a pause. */
+  flush: ({ source }) => {
+    const ear = ears.get(source);
+    if (ear) {
+      ear.vad.flush();
+      write(ear, source);
+      ear.speaking = false;
+    }
+    port.postMessage({ type: "flushed", source });
   },
   hear: ({ samples, source }) => hear(samples, source),
   say,

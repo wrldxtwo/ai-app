@@ -167,6 +167,9 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; m
 .modes button[aria-pressed=true] { color: var(--accent); border-color: var(--accent); }
 .change .command { border-top: 1px solid var(--line); padding-top: 12px; }
 
+.skill { border-bottom: 1px solid var(--line); padding: 10px 0; }
+.skill summary { cursor: pointer; }
+
 /* tasks */
 .list { display: grid; }
 .task { display: flex; align-items: center; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line); }

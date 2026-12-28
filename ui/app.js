@@ -180,9 +180,9 @@ function agentStatus(agent) {
 
 function needsKey() {
   return h("div", { class: "notice row between wrap" },
-    h("p", { class: "fill" }, "The agents need a Claude API key before they can work. To talk to Claude with your normal account, use the Claude tab."),
+    h("p", { class: "fill" }, S.settings.brain === "code" ? "Claude Code isn't ready yet. Settings shows what is missing." : "The agents need a Claude API key or your own Claude Code before they can work. To talk to Claude with your normal account, use the Claude tab."),
     btn("Open Claude", () => go("claude")),
-    btn("Add key", () => go("settings"), "primary"));
+    btn("Set it up", () => go("settings"), "primary"));
 }
 
 // ---------- tabs ----------
@@ -695,7 +695,7 @@ function viewMoney() {
     }
 
     const allow = h("div", { class: "notice row between wrap" },
-      h("p", { class: "fill" }, "To answer questions, the Money helper sends your transactions to Claude, using your API key. It has no web access and cannot move money. Your bank login is never included."),
+      h("p", { class: "fill" }, "To answer questions, the Money helper sends your transactions to Claude. It has no web access and cannot move money. Your bank login is never included."),
       btn("Allow", () => call("allowMoney", true), "primary"));
     helper.replaceChildren(h("h2", {}, "Money helper"), ...(!S.hasKey ? [needsKey()] : !S.settings.moneyConsent ? [allow] : [
       h("div", { class: "row between wrap" }, btn("Check my spending", () => call("runNow", "money"), "primary", { disabled: !has }), daily("money", "Do this once a day")), jobs.el]));

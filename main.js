@@ -14,6 +14,10 @@ import { HUD_DEFAULTS, THEMES, clampSize, place, placePanel, stretch } from "./l
 import { GLASS_CSS, glass } from "./lib/claude-look.js";
 import { Commands } from "./lib/commands.js";
 import { Design } from "./lib/design.js";
+import { ClaudeCode } from "./lib/claude-code.js";
+import { HeldKey } from "./lib/hold.js";
+import { copyCard, findCards, readCard } from "./lib/offload.js";
+import { Skills } from "./lib/skills.js";
 import { Senses } from "./lib/senses.js";
 import { NAMES, Voice } from "./lib/voice.js";
 import { DEFAULT_SPANISH, ENGLISH, TALK, VOICES, VoicePack } from "./lib/voice-pack.js";
@@ -34,7 +38,8 @@ let beforeFill = null; // panel bounds to go back to after filling the screen
 let stats;
 let tray = null;
 let hub, store, videos, spanish, accounts, design;
-let pack, voice, commands, senses;
+let pack, voice, commands, senses, skills, code;
+let codeState = { installed: false, signedIn: false };
 let pcNow = null; // latest reading of this computer
 let quitting = false;
 let pushTimer = null;
@@ -79,7 +84,17 @@ function setSecret(name, value) {
   secrets[name] = value;
 }
 
+const thinksWithCode = () => hub.settings.brain === "code";
+const canThink = () => (thinksWithCode() ? codeState.signedIn : !!secret("claude"));
+
+async function checkCode() {
+  codeState = await code.status();
+  pushState();
+}
+
+/** What the agents think with: the person's own Claude Code, or their API key. Both are used the same way by lib/hub.js. */
 function getClient() {
+  if (thinksWithCode()) return code;
   const apiKey = secret("claude");
   if (!apiKey) throw new Error("Add your Claude API key in Settings first. The agents need it to work.");
   return new Anthropic({ apiKey });
@@ -102,7 +117,10 @@ function fullState() {
   return {
     ...hub.snapshot(),
     spanish: spanish.view(),
-    hasKey: !!secret("claude"),
+    hasKey: canThink(),
+    apiKey: !!secret("claude"),
+    code: codeState,
+    skills: skills.list(),
     bankLinked: !!secret("bank"),
     accounts: accounts.view(),
     events: accounts.events(),
@@ -177,7 +195,7 @@ const actions = {
   removePage: (id) => design.removePage(id),
   /** A change the person typed. Simple ones happen at once; the main agent works out the rest. */
   askChange: async (text) => {
-    const known = commands.find(String(text));
+    const known = commands.find(String(text)) || commands.own(String(text));
     if (!known) return void hub.send(String(text));
     const { say } = await commands.run(String(text));
     hub.say("you", String(text));
@@ -190,7 +208,16 @@ const actions = {
   updateTask: (id, patch) => hub.updateTask(id, patch),
   removeTask: (id) => hub.removeTask(id),
 
-  send: (text) => hub.send(String(text)),
+  send: (text) => (commands.own(String(text)) ? actions.askChange(text) : hub.send(String(text))),
+  setBrain: (which) => {
+    hub.settings.brain = which === "code" ? "code" : "key";
+    hub.changed();
+    return checkCode();
+  },
+  checkCode: () => checkCode(),
+  openCodeSite: () => shell.openExternal("https://code.claude.com/docs/en/setup"),
+  saveSkill: (s) => skills.save(s).id,
+  removeSkill: (id) => skills.remove(id),
   stopMain: () => hub.stopMain(),
   retryMain: () => hub.retryMain(),
 
@@ -387,8 +414,32 @@ let engine = null; // the process that listens and speaks
 let opened = null; // resolves once it can hear
 let voiceProblem = null;
 let turningOn = false;
+const HOLD_KEYS = ["F6", "F7", "F8", "F9", "F10", "Insert", "F13", "F19"];
+let holdProblem = null;
+let holding = null; // the key taken from Windows
+let letGo = [];
+const held = new HeldKey({
+  down: () => {
+    letGo.forEach(clearTimeout);
+    voice.hold();
+  },
+  up: (kept) => {
+    // The last sounds are still on their way from the microphone. The second timer is for when the speech part gives no answer.
+    letGo = [setTimeout(() => voice.release(kept), kept ? 250 : 0), ...(kept ? [setTimeout(() => voice.flushed(), 6000)] : [])];
+  },
+});
+/** Takes the talk key while voice is on, and gives it back to other programs when it is off. */
+function takeKey() {
+  if (holding) globalShortcut.unregister(holding);
+  holding = null;
+  holdProblem = null;
+  const key = voiceSettings().holdKey;
+  if (!voice.on || !HOLD_KEYS.includes(key)) return;
+  if (globalShortcut.register(key, () => held.press())) holding = key;
+  else holdProblem = `Another program is using ${key}. Pick a different key.`;
+}
 
-const voiceSettings = () => ({ on: false, name: "jarvis", spanish: DEFAULT_SPANISH, greet: true, aloud: false, ...hub.settings.voice });
+const voiceSettings = () => ({ on: false, name: "jarvis", spanish: DEFAULT_SPANISH, greet: true, aloud: false, holdKey: "F9", ...hub.settings.voice });
 const voiceView = () => ({
   ...voice.view(),
   name: voiceSettings().name,
@@ -396,6 +447,9 @@ const voiceView = () => ({
   spanish: voiceSettings().spanish,
   greet: voiceSettings().greet,
   aloud: voiceSettings().aloud,
+  holdKey: voiceSettings().holdKey,
+  holdKeys: HOLD_KEYS,
+  holdProblem,
   voices: VOICES.filter((v) => v.lang === "es").map((v) => ({ id: v.id, name: v.name, size: v.size, here: pack.has(v.id) })),
   toGet: pack.size([...TALK, voiceSettings().spanish]),
   toListen: pack.size(TALK),
@@ -413,6 +467,7 @@ function startEngine() {
       if (m.type === "heard") senses.heard(m.text);
       return;
     }
+    if (m.type === "flushed") voice.flushed();
     if (m.type === "speech") voice.speech(m.on);
     if (m.type === "heard") voice.hear(m.text);
     if (m.type === "audio") voice.audio(m);
@@ -469,7 +524,9 @@ async function changeVoice(patch) {
   if (Object.hasOwn(NAMES, patch.name)) v.name = patch.name;
   if (VOICES.some((x) => x.id === patch.spanish && x.lang === "es")) v.spanish = patch.spanish;
   for (const k of ["on", "greet", "aloud"]) if (typeof patch[k] === "boolean") v[k] = patch[k];
+  if (patch.holdKey === null || HOLD_KEYS.includes(patch.holdKey)) v.holdKey = patch.holdKey;
   hub.settings.voice = v;
+  if (patch.holdKey !== undefined) takeKey();
   hub.changed();
   if (patch.spanish) await pack.ensure([v.spanish]);
   if (patch.name && voice.on) voice.start(v.name);
@@ -492,6 +549,7 @@ async function turnVoiceOn() {
     if (!voiceSettings().on) return;
     voice.start(voiceSettings().name);
     globalShortcut.register(TALK_KEYS, () => voice.attend());
+    takeKey();
   } catch (err) {
     voiceProblem = err.message;
     hub.settings.voice = { ...voiceSettings(), on: false };
@@ -505,7 +563,47 @@ async function turnVoiceOn() {
 function turnVoiceOff() {
   globalShortcut.unregister(TALK_KEYS);
   voice.stop();
+  takeKey();
   engine?.postMessage({ type: "close", source: "mic" });
+}
+
+// ---------- camera cards ----------
+
+let copying = false;
+const gigabytes = (n) => (n < 1e9 ? `${Math.max(1, Math.round(n / 1e6))} megabytes` : `${(n / 1e9).toFixed(1).replace(".0", "")} gigabytes`);
+const allCards = () => findCards().map(readCard);
+function cardFound() {
+  const cards = allCards();
+  return cards.length ? { files: cards.reduce((n, c) => n + c.files.length, 0), size: gigabytes(cards.reduce((n, c) => n + c.size, 0)) } : null;
+}
+async function copyCards() {
+  if (copying) return;
+  copying = true;
+  let text;
+  try {
+    const now = new Date();
+    const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const folder = path.join(app.getPath("videos"), "Footage", day);
+    const cards = allCards();
+    fs.mkdirSync(folder, { recursive: true });
+    const { bavail, bsize } = await fs.promises.statfs(folder);
+    if (cards.reduce((n, c) => n + c.size, 0) > bavail * bsize) throw new Error("There isn't enough free space on this computer for the footage.");
+    const sum = { copied: 0, already: 0, failed: [] };
+    for (const c of cards) {
+      const r = await copyCard(c, cards.length > 1 ? path.join(folder, `Card ${c.root[0]}`) : folder);
+      sum.copied += r.copied;
+      sum.already += r.already;
+      sum.failed.push(...r.failed);
+    }
+    text = `${sum.copied} files copied to Videos, Footage, ${day}.${sum.already ? ` ${sum.already} were already there.` : ""}${sum.failed.length ? ` ${sum.failed.length} could not be copied, so keep the card. The first was ${sum.failed[0]}` : " Check a few before you erase the card."}`;
+  } catch (err) {
+    text = `The card was not fully copied. ${err.message}`;
+  }
+  copying = false;
+  hub.say("main", text);
+  hub.changed();
+  notify("Camera card", text, "home");
+  if (voice.on && voice.state === "waiting") voice.say(text);
 }
 
 // ---------- eyes and ears ----------
@@ -898,11 +996,14 @@ function start() {
   videos = new VideoLibrary();
   accounts = new Accounts({ store, secrets: { get: secret, set: setSecret }, onChange: pushState });
   design = new Design({ settings: () => hub.settings, changed: () => hub.changed(), look: hudSettings, setLook: changeHud });
+  skills = new Skills({ settings: () => hub.settings, changed: () => hub.changed() });
+  code = new ClaudeCode({ folder: path.join(app.getPath("userData"), "claude-code") });
   senses = new Senses({ settings: () => hub.settings, changed: () => hub.changed(), onChange: pushState, screen: takeScreen, camera: takePhoto });
   hub = new Hub({
     store,
     design,
     senses,
+    skills,
     styles: () => ["theme.css", "style.css"].map((f) => fs.readFileSync(path.join(here, "ui", f), "utf8")).join("\n"),
     accounts,
     getClient,
@@ -922,10 +1023,10 @@ function start() {
     store,
     onChange: pushState,
     onNew: (words) => notify("New Spanish words", words.map((w) => w.es).join(" · "), "spanish"),
-    generate: async (known) => (secret("claude") ? generateWords(getClient(), hub.settings.helperModel, known) : []),
+    generate: async (known) => (canThink() ? generateWords(getClient(), hub.settings.helperModel, known) : []),
   });
   pack = new VoicePack({ dir: path.join(app.getPath("userData"), "voices"), onChange: pushState, unpack: unpackVoice });
-  commands = new Commands({ hub, design, spanish, accounts, videos: () => videos.list(), pc: () => pcNow, show: showWindow, app: appCommand });
+  commands = new Commands({ hub, design, spanish, accounts, videos: () => videos.list(), pc: () => pcNow, show: showWindow, app: appCommand, skills: () => skills.list(), card: cardFound, copyCard: copyCards });
   voice = new Voice({
     worker: (m) => startEngine().postMessage(m),
     play: (a) => hud.webContents.send("audio", a),
@@ -952,6 +1053,7 @@ function start() {
   nativeTheme.themeSource = "dark"; // so claude.ai picks its dark colors when it follows the computer
   protocol.handle("media", (req) => videos.respond(req));
   Menu.setApplicationMenu(null);
+  if (thinksWithCode()) checkCode();
   stats = new PcStats({ onSample: (s) => broadcast("stats", (pcNow = s)) });
   stats.start();
   createWindow();

@@ -16,6 +16,8 @@ const SAY = [
   ["How's my computer?", "reads the stats"],
   ["Hide, or open the ring", "moves Homebase out of the way or back"],
   ["Look at my screen", "tells you about what's on it, once you allow that below"],
+  ["Make me a skill that plans my week", "then “run” and its name"],
+  ["Offload my card", "copies footage from a camera card"],
   ["Stop", "ends whatever it's saying"],
 ];
 
@@ -75,23 +77,44 @@ function viewSettings(detail) {
     row("Greet me when it opens", "Says hello and how many tasks are open. Needs listening to be on.", check("Greet me when it opens", v.greet, (on) => call("voiceSet", { greet: on }))),
     row("Wake word", `You can also press ${v.keys} and just talk.`,
       h("select", { "aria-label": "Wake word", onchange: (e) => call("voiceSet", { name: e.target.value }) }, v.names.map((n) => h("option", { value: n, selected: n === v.name }, capital(n))))),
+    row("Hold to talk", v.holdProblem ?? "Hold this key, speak, and let go to send. While voice is on, other programs don't get this key.",
+      h("select", { "aria-label": "Hold to talk", onchange: (e) => call("voiceSet", { holdKey: e.target.value || null }) }, [["", "Off"], ...v.holdKeys.map((k) => [k, k])].map(([k, n]) => h("option", { value: k, selected: k === (v.holdKey ?? "") }, n)))),
     h("ul", { class: "say" }, SAY.map(([say, does]) => h("li", {}, h("b", {}, `“${say}”`), ` ${does}`))));
 
   const senseRows = (v, s) => {
     const allow = (k, name) => check(name, s[k], (on) => call("sensesSet", { [k]: on }));
     return section("Eyes and ears",
       s.problem && h("div", { class: "notice warn after" }, h("p", {}, s.problem)),
-      h("p", { class: "muted small after" }, "All off until you turn them on. Homebase can look and listen, but it can't click or type for you. Looking needs a Claude API key and is billed to it."),
+      h("p", { class: "muted small after" }, "All off until you turn them on. Homebase can look and listen, but it can't click or type for you. Looking uses whatever the agents think with, below."),
       row("Look at my screen", "Takes one picture when you ask about your screen. Everything visible in it is sent to Claude, so close anything private first. The picture isn't saved.", allow("screen", "Look at my screen")),
       row("Look through my camera", "Takes one picture when you ask, then turns the camera off again. It's sent to Claude and isn't saved.", allow("camera", "Look through my camera")),
       row("Hear what my computer plays", `Turns videos, music and calls into words on this computer, keeps the last 15 minutes in memory, and never saves them. The words go to Claude only when you ask about them. Tell people on a call before you use this.${v.toListen ? ` Turning this on downloads ${megabytes(v.toListen)} once.` : ""}`, allow("sound", "Hear what my computer plays")));
   };
 
+  const skillRows = (all) => section("Skills",
+    h("p", { class: "muted small after" }, "Steps the main agent follows the same way every time. Say “make me a skill that…”, or write one here. Say “run” and its name to start it."),
+    ...all.map((s) => h("details", { class: "skill" }, h("summary", {}, h("b", {}, s.name), h("span", { class: "muted small" }, ` ${s.when}`)), skillForm(s))),
+    h("details", { class: "skill" }, h("summary", {}, "Add a skill"), skillForm({ name: "", when: "", text: "" })),
+    h("p", { class: "muted small after" }, "Say or type “offload my card” to copy footage from a camera card into your Videos folder. The card is never changed."));
+  const skillForm = (s) => {
+    const name = h("input", { type: "text", value: s.name, maxLength: 40, placeholder: "Name", "aria-label": "Name of the skill" });
+    const when = h("input", { type: "text", value: s.when, maxLength: 200, placeholder: "When to use it", "aria-label": "When to use the skill" });
+    const text = h("textarea", { rows: 7, value: s.text, placeholder: "The steps, one on each line", "aria-label": "Steps of the skill" });
+    return h("div", { class: "stack after" }, name, when, text, h("div", { class: "row wrap" },
+      btn("Save skill", async () => (await tryCall("saveSkill", { id: s.id, name: name.value, when: when.value, text: text.value })).ok && toast("Skill saved."), "primary"),
+      s.id && btn("Run it", async () => (await tryCall("send", `Run my skill called ${s.name}.`)).ok && go("home")),
+      s.id && confirmBtn("Delete", "Delete this skill?", () => call("removeSkill", s.id))));
+  };
+
   const agentRows = () => section("Agents",
-    S.hasKey
+    row("Think with", "Your own Claude Code uses your Claude plan's limits. An API key is billed by use. Either way, what the agents work on is sent to Claude.",
+      h("select", { "aria-label": "Think with", onchange: (e) => call("setBrain", e.target.value) }, [["key", "Claude API key"], ["code", "My Claude Code"]].map(([v, n]) => h("option", { value: v, selected: v === (S.settings.brain ?? "key") }, n)))),
+    S.settings.brain === "code" && row("Claude Code", S.code.signedIn ? "Installed and signed in on this computer." : S.code.installed ? "Installed, but not signed in. Open Claude Code, sign in there, then check again." : "Not installed on this computer. Install it from Anthropic, sign in there, then check again.",
+      !S.code.installed && btn("How to install", () => call("openCodeSite")), btn("Check again", () => call("checkCode"), "quiet")),
+    S.apiKey
       ? row("Claude API key", "Saved and encrypted by Windows for your account.", confirmBtn("Remove key", "Remove the key?", () => call("forgetKey")))
       : row("Claude API key", "The agents use this to think. It is billed by use, separately from a Claude subscription. You can set a spending limit where you create the key.", btn("Get a key", () => call("openKeySite")), key, save),
-    row("Let the main agent read my accounts", "It can then answer questions about your calendar, email and social accounts. What it reads is sent to Claude using your API key. It can't send, post or change anything.",
+    row("Let the main agent read my accounts", "It can then answer questions about your calendar, email and social accounts. What it reads is sent to Claude. It can't send, post or change anything.",
       check("Let the main agent read my accounts", S.settings.accountsConsent, (on) => call("allowAccounts", on))),
     row("Main agent", "The one you talk to.", pick("mainModel")),
     row("Helpers", "Research, App ideas and Money.", pick("helperModel")));
@@ -119,13 +142,13 @@ function viewSettings(detail) {
   let drawn = "";
   refresh = () => {
     const at = document.activeElement;
-    if (body.contains(at) && (at === key || at === pageName || at.type === "range")) return;
+    if (body.contains(at) && (at === key || at === pageName || at.closest("details.skill")?.open || at.type === "range")) return;
     // Rebuilding would close an open menu, so it happens only when something shown here changed.
-    const now = JSON.stringify([{ ...S.senses, using: 0 }, S.design, S.settings, S.hud, S.hasKey, S.opensAtStartup, { ...S.voice, state: 0, heard: 0, progress: 0 }]);
+    const now = JSON.stringify([{ ...S.senses, using: 0 }, S.design, S.settings, S.hud, S.hasKey, S.apiKey, S.code, S.skills, S.opensAtStartup, { ...S.voice, state: 0, heard: 0, progress: 0 }]);
     if (now === drawn) return;
     drawn = now;
     const top = $view.scrollTop;
-    body.replaceChildren(changeRows(S.design), voiceRows(S.voice), senseRows(S.voice, S.senses), agentRows(), lookRows(S.hud), tabRows(S.design), ringRows(),
+    body.replaceChildren(changeRows(S.design), voiceRows(S.voice), senseRows(S.voice, S.senses), agentRows(), skillRows(S.skills), lookRows(S.hud), tabRows(S.design), ringRows(),
       h("p", { class: "muted small after" }, `Version ${S.version}. Closing the window keeps your helpers working. To quit, right-click the ring or orb.`));
     $view.scrollTop = top;
   };
