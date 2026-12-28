@@ -48,13 +48,19 @@ function standIn() {
     if (words.includes("<helper_report>")) text = "The research is back: heat pumps cost less to run.";
     else if (/heat pumps/.test(words)) { await use("start_job", { helper: "research", title: "Compare heat pumps", instructions: "Compare" }); text = "I asked Research to compare them."; }
     else if (/add milk/.test(words)) { await use("add_task", { text: "Buy milk", due: "" }); text = "Added."; }
+    else if (/banana/.test(words)) { await use("add_food", { name: "Banana", kcal: 105, protein: 1, carbs: 27, fat: 0 }); text = "Added a banana."; }
     else if (/calendar/.test(words)) { text = JSON.stringify(await use("list_events", {})).slice(0, 200) + " / " + await use("start_job", { helper: "research", title: "x", instructions: "x" }); }
     else if (/fail/.test(words)) throw { code: "rate_limited" };
     opts.onText?.({ text, delta: text });
     return { text };
   };
-  sample.limits = async () => ({ webSearch: true });
-  sample.json = async () => [];
+  sample.limits = async () => ({ webSearch: true, images: { maxCount: 4, maxInputBytes: 2e7, mediaTypes: ["image/jpeg"] } });
+  sample.json = async (input, opts = {}) => {
+    window.asked.push({ input, picture: opts.images && [opts.images.type, opts.images.size > 500] });
+    await new Promise((r) => setTimeout(r, 300));
+    if (input.includes("a shoe")) return { food: false };
+    return { food: true, name: "Chicken and rice", items: [{ name: "Grilled chicken", amount: "about 150 g", kcal: 250, protein: 46, carbs: 0, fat: 5 }, { name: "<img src=x onerror=window.bad=1>", amount: "1 cup", kcal: "200", protein: 4, carbs: 44.6, fat: -3 }], note: "The oil is a guess." };
+  };
   const at = (day, hour) => { const d = new Date(); d.setDate(d.getDate() + day); d.setHours(hour, 0, 0, 0); return d.toISOString(); };
   const mcp = { callTool: async (server, tool, input) => {
     if (tool === "list_events") return { payload: { events: [{ summary: "Coffee with Jordan", start: { dateTime: at(0, 12) }, end: { dateTime: at(0, 13) } }, { summary: "<img src=x onerror=window.bad=1>", location: "Main St", start: { dateTime: at(1, 9) }, end: { dateTime: at(1, 10) } }] } };
@@ -114,9 +120,75 @@ try {
   await noSideways("Tasks");
 
   await tab("Home");
+  await page.locator(".today .task", { hasText: "Post episode 1" }).waitFor();
+  assert.equal(await page.locator(".today .task").count(), 1, "only what is due today is on Home");
+  await page.fill("#today-task", "Film the intro");
+  await page.getByRole("button", { name: "Add", exact: true }).tap();
+  await page.locator(".today .task", { hasText: "Film the intro" }).locator(".tick").tap();
+  await page.locator(".today .task", { hasText: "Film the intro" }).waitFor({ state: "detached" });
+  await page.getByRole("button", { name: "Undo" }).tap();
+  await page.locator(".today .task", { hasText: "Film the intro" }).waitFor();
+  assert.equal(await page.evaluate(() => document.querySelector(".scroll").scrollTop), 0, "Home opens at the top");
+
+  const plate = { name: "plate.png", mimeType: "image/png", buffer: Buffer.from(await page.evaluate(() => {
+    const c = Object.assign(document.createElement("canvas"), { width: 2400, height: 1800 });
+    const g = c.getContext("2d");
+    for (const [color, x, y, r] of [["#6b4a34", 1200, 900, 2000], ["#eee", 1200, 900, 760], ["#c98a45", 1000, 820, 300], ["#f7f1dc", 1480, 1000, 280]]) { g.fillStyle = color; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); }
+    return c.toDataURL().split(",")[1];
+  }), "base64") };
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByLabel("Take a picture of your food").tap();
+  await (await chooser).setFiles(plate);
+  await page.getByText("Claude is looking at your food").waitFor();
+  await page.getByText("The oil is a guess.").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.asked.at(-1).picture), ["image/jpeg", true]);
+  const numbers = () => page.evaluate(() => ["kcal", "protein", "carbs", "fat"].map((k) => document.getElementById(`food-${k}`).value).join(" "));
+  assert.equal(await numbers(), "450 50 45 5");
+  assert.equal(await page.evaluate(() => S.food.length), 1, "an estimate is added straight away");
+  await shot("estimate");
+  await noSideways("An estimate");
+  await page.getByRole("button", { name: "Double" }).tap();
+  assert.equal(await numbers(), "900 100 90 10");
+  await page.getByRole("button", { name: "As shown" }).tap();
+  await page.getByLabel("Remove <img").tap();
+  assert.equal(await numbers(), "250 46 0 5");
+  await page.fill("#food-fat", "9");
+  await page.getByRole("button", { name: "Done", exact: true }).tap();
+  await page.locator(".eaten", { hasText: "250 calories" }).waitFor();
+  await page.waitForTimeout(400);
+  await shot("home-today");
+  await noSideways("Home with food");
+
+  await tab("Food");
+  await page.fill("#new-food", "a shoe");
+  await page.getByRole("button", { name: "Estimate", exact: true }).tap();
+  await page.getByText("couldn't tell what food").waitFor();
+  await page.fill("#food-name", "Protein shake");
+  await page.fill("#food-kcal", "1,160");
+  await page.fill("#food-protein", "30 g");
+  await page.getByRole("button", { name: "Save" }).tap();
+  await page.locator(".sums .kcal b", { hasText: "1,410" }).waitFor();
+  await page.getByRole("button", { name: "Set daily goals" }).tap();
+  await page.fill("#goal-kcal", "2200");
+  await page.fill("#goal-protein", "150");
+  await page.getByRole("button", { name: "Save" }).tap();
+  await page.getByText("Protein of 150 g").waitFor();
+  await shot("food");
+  await noSideways("Food");
+  await page.locator(".line", { hasText: "Protein shake" }).tap();
+  await page.getByRole("button", { name: "Delete" }).tap();
+  await page.getByRole("button", { name: "Undo" }).tap();
+  await page.locator(".line", { hasText: "Protein shake" }).waitFor();
+  await page.getByRole("button", { name: "Previous" }).tap();
+  await page.getByText("Nothing logged for this day.").waitFor();
+
+  await tab("Home");
+  await ask("i ate a banana");
+  await page.locator(".eaten", { hasText: "1,515 of 2,200 calories" }).waitFor();
+  assert.ok(await page.evaluate(() => JSON.stringify(window.asked.at(-1).input).includes("Protein shake")), "the main agent knows what was eaten today");
   await ask("add milk to my list");
   await page.locator(".msg.agent", { hasText: "Added." }).waitFor();
-  await page.locator(".reading", { hasText: "1 of 3 done" }).waitFor();
+  await page.locator(".reading", { hasText: "1 of 4 done" }).waitFor();
   await ask("compare heat pumps");
   await page.getByText("The research is back").waitFor({ timeout: 8000 });
   await page.waitForTimeout(600);
@@ -136,7 +208,7 @@ try {
   await page.locator(".msg.agent", { hasText: "Sam is waiting" }).waitFor();
   assert.ok(await page.evaluate(() => window.asked.at(-1).input.includes("Your invoice")), "the briefing sees new email once allowed");
   await page.waitForTimeout(1500);
-  assert.ok(await page.locator(".chat").evaluate((c) => c.scrollHeight - c.scrollTop - c.clientHeight < 5), "the newest message is in view");
+  assert.ok(await page.locator(".scroll").evaluate((c) => c.scrollHeight - c.scrollTop - c.clientHeight < 5), "the newest message is in view");
   await shot("briefing");
   await ask("add milk again");
   await page.locator(".msg.agent", { hasText: "Added." }).nth(1).waitFor();
@@ -182,7 +254,9 @@ try {
   await page.reload();
   await page.locator(".msg.agent", { hasText: "Added." }).first().waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "violet", "settings are kept");
+  await page.getByRole("button", { name: "Earlier messages" }).tap();
   assert.equal(await page.locator(".msg.agent", { hasText: "Good morning" }).count(), 2, "one briefing a day, plus the one asked for");
+  await page.locator(".eaten", { hasText: "1,515 of 2,200" }).waitFor();
   await tab("Tasks");
   await page.getByText("Buy milk").first().waitFor();
   assert.equal(await page.evaluate(() => window.bad), undefined, "text from others never runs");

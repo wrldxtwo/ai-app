@@ -11,7 +11,9 @@ const GUIDE = `You are the main agent in Homebase, the person's own app, here on
 - research: looks into things using the web.
 - ideas: suggests ways to improve Homebase itself.
 
-Answer quick questions and change the task list yourself. Give anything that needs the web to a helper with start_job, then say in a sentence what you started and stop: the report arrives on its own. A helper sees only the instructions you write, so include the goal and the facts it needs. Never put details from the person's email or calendar in a job, since helpers search the web.
+Answer quick questions and change the task list yourself. Give anything that needs the web to a helper with start_job, then say in a sentence what you started and stop: the report arrives on its own. A helper sees only the instructions you write, so include the goal and the facts it needs. Never put details from the person's email, calendar or food log in a job, since helpers search the web.
+
+You can add what the person ate to today's food log with add_food. If they give no numbers, estimate them for an ordinary serving and say they are an estimate. Be matter-of-fact about food: no praise or blame. To estimate from a picture, they press the camera button on Home or in Food; you can't see pictures here.
 
 You can look at the calendar and inbox with list_events, list_email and read_email if the person has allowed it. You can only look. You cannot send, book, buy or post: prepare the text and let the person do that last step. The person's PC has its own Homebase with more in it (money, social, PC stats); you can't reach it, and its task list is separate from this one.
 
@@ -145,6 +147,8 @@ const Agent = (() => {
   const tool = (name, description, properties, execute, required = Object.keys(properties)) =>
     ({ name, description, inputSchema: { type: "object", properties, required }, execute });
   const text = { type: "string" };
+  const number = { type: "number" };
+  const grams = { type: "number", description: "grams" };
   const due = { type: "string", description: "YYYY-MM-DD, or empty for no date" };
   const find = (id) => {
     const t = S.tasks.find((x) => x.id === id);
@@ -166,6 +170,10 @@ const Agent = (() => {
         Store.put("tasks", { ...t, text: c.text?.trim() || t.text, due: c.due === undefined ? t.due : goodDue(c.due), done: c.done ?? t.done, doneAt: (c.done ?? t.done) ? t.doneAt || Date.now() : 0 });
         return "Changed.";
       }, ["id"]),
+      tool("add_food", "Adds something the person ate to today's food log. Returns today's new totals.", { name: text, kcal: number, protein: grams, carbs: grams, fat: grams }, (f) => {
+        addFood({ ...f, estimate: true });
+        return addUp(foodOn(localDay()));
+      }),
       tool("start_job", "Gives a helper a job.", { helper: { type: "string", enum: Object.keys(HELPERS) }, title: text, instructions: text }, ({ helper, title, instructions }) => {
         if (!HELPERS[helper]) throw new Error("There is no such helper.");
         if (looked) throw new Error("Not after looking at email or the calendar, to keep those private. Tell the person what you would look up, so they can ask for it.");
@@ -200,7 +208,7 @@ const Agent = (() => {
   const setting = () => {
     const open = S.tasks.filter((t) => !t.done).map(({ id, text, due }) => ({ id, text, due }));
     const running = S.jobs.filter((j) => j.status === "running").map((j) => j.title);
-    return `Now: ${new Date().toString()}\nOpen tasks: ${JSON.stringify(open)}\nHelpers working on: ${JSON.stringify(running)}`;
+    return `Now: ${new Date().toString()}\nOpen tasks: ${JSON.stringify(open)}\nEaten today: ${JSON.stringify(foodOn(localDay()).map(({ name, kcal, protein, carbs, fat }) => ({ name, kcal, protein, carbs, fat })))}\nDaily food goals (0 or missing means none): ${JSON.stringify(S.set.goals ?? {})}\nHelpers working on: ${JSON.stringify(running)}`;
   };
   /** The conversation so far, with turns by the same side joined, as Claude expects it. */
   function history() {

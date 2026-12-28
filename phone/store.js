@@ -3,11 +3,12 @@
 
 const S = {
   ready: false, saved: false, // loaded; and whether changes are really being kept
-  tasks: [], chat: [], jobs: [], words: [], events: null, mail: null, eventsError: "", mailError: "",
+  tasks: [], chat: [], jobs: [], words: [], food: [], events: null, mail: null, eventsError: "", mailError: "",
   busy: false, live: "", error: "", voice: { state: "waiting" },
-  set: { theme: "rain", speak: true, accounts: false, brief: true, briefed: "" },
+  set: { theme: "rain", speak: true, accounts: false, brief: true, briefed: "", goals: {} },
 };
-const LISTS = { tasks: "", chat: "/lists/chat", jobs: "/lists/jobs", words: "/lists/words", set: "/lists/settings" };
+const NEWEST = { chat: 80, jobs: 40, food: 400 }; // the rest stay saved but are not loaded
+const LISTS = { tasks: "", chat: "/lists/chat", jobs: "/lists/jobs", words: "/lists/words", food: "/lists/food", set: "/lists/settings" };
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
@@ -73,7 +74,7 @@ const Store = (() => {
     };
     for (const list of Object.keys(LISTS)) {
       const all = db.collection(root + LISTS[list]);
-      const query = list === "chat" || list === "jobs" ? all.orderBy("at", "desc").limit(list === "chat" ? 80 : 40) : all;
+      const query = NEWEST[list] ? all.orderBy("at", "desc").limit(NEWEST[list]) : all;
       query.onSnapshot((snap) => {
         const items = snap.docs.map((x) => ({ ...x.data(), id: x.id }));
         if (list === "set") Object.assign(S.set, items.find((x) => x.id === "phone"));

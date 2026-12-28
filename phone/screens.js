@@ -1,5 +1,5 @@
 "use strict";
-// The five tabs, and the screens that open over them.
+// The tabs, and the screens that open over them.
 
 /** Makes an element. Text is always added as text, never as markup. */
 function h(tag, props = {}, ...children) {
@@ -63,13 +63,30 @@ function viewHome() {
   const email = h("button", { type: "button", class: "fact tr", onclick: () => go("day", "email") });
   const tasks = h("button", { type: "button", class: "reading", onclick: () => go("tasks") });
   const next = h("button", { type: "button", class: "reading next", onclick: () => go("day") });
-  const dial = h("button", { type: "button", class: "dial", "aria-label": "Brief me", onclick: () => (S.voice.state === "speaking" ? Voice.stop() : Agent.brief()) }, Look.ring, Look.holo);
+  const dial = h("button", { type: "button", class: "dial", "aria-label": "Brief me", onclick: () => { if (S.voice.state === "speaking") return Voice.stop(); stay = true; Agent.brief(); } }, Look.ring, Look.holo);
   const chat = h("div", { class: "chat", "aria-label": "Conversation with the main agent" });
+  const todo = h("div");
+  const all = btn("All tasks", () => go("tasks"), "quiet");
+  const extra = h("input", { id: "today-task", type: "text", placeholder: "Add something for today", "aria-label": "Add something for today", enterkeyhint: "done" });
+  const add = () => {
+    if (!extra.value.trim()) return extra.focus();
+    addTask(extra.value, localDay());
+    extra.value = draft.today = "";
+  };
+  extra.value = draft.today;
+  extra.addEventListener("input", () => (draft.today = extra.value));
+  extra.addEventListener("keydown", (e) => e.key === "Enter" && !e.isComposing && add());
+  const eaten = h("button", { type: "button", class: "eaten", onclick: () => go("food") });
+  const camera = round("camera", "Take a picture of your food", () => Food.snap());
+  const today = h("section", { class: "today" }, h("div", { class: "row between" }, h("h2", {}, "To do today"), all), todo,
+    h("div", { class: "addtask" }, extra, btn("Add", add)), h("div", { class: "row between eat" }, eaten, camera));
   const box = h("textarea", { id: "ask", rows: 1, placeholder: "Ask for anything", "aria-label": "Ask for anything", enterkeyhint: "send" });
   const fit = () => { box.style.height = "auto"; box.style.height = `${Math.min(box.scrollHeight, 130)}px`; };
   const send = async () => {
     const text = box.value.trim();
-    if (S.busy || !text || !(await Agent.send(text))) return;
+    if (S.busy || !text) return;
+    stay = true;
+    if (!(await Agent.send(text))) return;
     box.value = draft.ask = "";
     fit();
   };
@@ -81,7 +98,8 @@ function viewHome() {
     send();
   });
   const action = h("span");
-  root.append(h("div", { class: "around" }, dial, helpers, email, h("div", { class: "readings" }, tasks, next)), chat, h("div", { class: "composer" }, box, action, round("settings", "Settings", openSettings)));
+  const page = h("div", { class: "scroll" }, h("div", { class: "around" }, dial, helpers, email, h("div", { class: "readings" }, tasks, next)), today, chat);
+  root.append(page, h("div", { class: "composer" }, box, action, round("settings", "Settings", openSettings)));
 
   const fact = (el, big, small) => el.replaceChildren(h("b", {}, big), h("span", {}, small));
   const drawFacts = () => {
@@ -93,17 +111,27 @@ function viewHome() {
     fact(helpers, running || "Helpers", running ? "working" : "Resting");
     fact(email, S.mail ? S.mail.filter((m) => m.unread).length : "Email", S.mail ? "unread" : S.mailError ? "Can't be reached" : "Checking");
   };
+  let whole = false; // every task for today, or the first few
+  const drawToday = () => {
+    const list = openTasks().filter((t) => t.due && t.due <= localDay());
+    const some = whole || list.length <= 4 ? list : list.slice(0, 3);
+    todo.replaceChildren(...some.map((t) => taskRow(t, true)), some.length < list.length ? btn(`Show ${list.length - some.length} more`, () => { whole = true; drawToday(); }, "quiet") : "",
+      list.length ? "" : h("p", { class: "empty" }, reading().done ? "Everything for today is done." : "Nothing is due today."));
+  };
+  const drawFood = () => {
+    const sum = addUp(foodOn(localDay()));
+    camera.hidden = !Food.pictures();
+    fact(eaten, `${sum.kcal.toLocaleString()}${S.set.goals?.kcal ? ` of ${S.set.goals.kcal.toLocaleString()}` : ""} calories`, inGrams(sum));
+  };
   const live = h("div", { class: "msg muted" });
-  let stay = true; // at the newest message, until the person scrolls away from it
-  let count = 0;
-  for (const e of ["touchmove", "wheel"]) chat.addEventListener(e, () => requestAnimationFrame(() => (stay = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 60)), { passive: true });
-  const starter = () => h("div", { class: "starter" }, h("h1", {}, hello()),
+  let stay = false; // at the newest message, once the person has asked for something and until they scroll away
+  for (const e of ["touchmove", "wheel"]) page.addEventListener(e, () => requestAnimationFrame(() => (stay = page.scrollHeight - page.scrollTop - page.clientHeight < 60)), { passive: true });
+  let first = ""; // the oldest message on screen: Home opens with the last few
+  const starter = () => h("div", { class: "starter" },
     btn("Brief me on today", () => Agent.brief()), ["Look something up for me", "Give me ideas to improve this app"].map((t) => btn(t, () => { box.value = draft.ask = t; box.focus(); })));
   const drawChat = () => {
-    root.classList.toggle("chatting", S.chat.length > 0);
-    if (S.chat.length > count && S.chat.at(-1).who === "you") stay = true;
-    count = S.chat.length;
-    chat.replaceChildren(...S.chat.map((m) => m.who === "helper"
+    const from = Math.max(0, S.chat.findIndex((m) => m.id === first));
+    chat.replaceChildren(from ? btn("Earlier messages", () => { stay = false; first = S.chat[0].id; drawChat(); }, "quiet") : "", ...S.chat.slice(from).map((m) => m.who === "helper"
       ? h("div", { class: "msg helper" }, h("button", { type: "button", class: "link", onclick: () => openHelpers(m.jobId) }, m.text), " went to a helper")
       : h("div", { class: `msg ${m.who}` }, m.who === "you" ? m.text : md(m.text), m.brief && briefTools(m))));
     if (!S.chat.length && !S.busy) chat.append(starter());
@@ -118,7 +146,7 @@ function viewHome() {
     !S.set.accounts && btn("Add my calendar and email", () => { Store.settings({ accounts: true }); Agent.brief(); }));
   const drawLive = () => {
     if (S.busy) live.replaceChildren(S.live ? md(S.live) : "Working on it");
-    if (stay && S.chat.length) chat.scrollTop = chat.scrollHeight;
+    if (stay && S.chat.length) page.scrollTop = page.scrollHeight;
   };
   show(root);
   Look.run();
@@ -128,6 +156,9 @@ function viewHome() {
     dial.setAttribute("aria-label", S.voice.state === "speaking" ? "Stop speaking" : "Brief me");
     if (what === "voice") return;
     drawFacts();
+    if (["tab", "start", "tasks", "clock"].includes(what)) drawToday();
+    if (["tab", "start", "food", "set", "clock"].includes(what)) drawFood();
+    if (["tab", "start"].includes(what)) first = S.chat.at(-3)?.id ?? S.chat[0]?.id ?? "";
     if (["tab", "start", "chat", "tasks", "set"].includes(what)) drawChat();
   };
 }
@@ -150,12 +181,15 @@ const hello = () => { const n = new Date().getHours(); return n < 5 ? "Hello" : 
 
 // ---------- tasks ----------
 
-function taskRow(t) {
-  const flip = () => Store.put("tasks", { ...t, done: !t.done, doneAt: t.done ? 0 : Date.now() });
+function taskRow(t, today = false) {
+  const flip = () => {
+    Store.put("tasks", { ...t, done: !t.done, doneAt: t.done ? 0 : Date.now() });
+    if (today) toast("Done.", "Undo", () => Store.put("tasks", t)); // it leaves the list on Home
+  };
   return h("div", { class: `task${t.done ? " done" : ""}` },
     h("button", { type: "button", class: "tick", role: "checkbox", "aria-checked": String(t.done), "aria-label": t.text, onclick: flip }, h("i")),
     h("button", { type: "button", class: "text", onclick: () => editTask(t) }, t.text),
-    t.due && !t.done && h("span", { class: `due${isLate(t) ? " late" : ""}` }, isLate(t) ? `Late, ${showDay(t.due)}` : showDay(t.due)));
+    t.due && !t.done && !(today && !isLate(t)) && h("span", { class: `due${isLate(t) ? " late" : ""}` }, isLate(t) ? `Late, ${showDay(t.due)}` : showDay(t.due)));
 }
 function editTask(t) {
   const text = h("textarea", { id: "edit-text", rows: 3, "aria-label": "Task" });
@@ -202,9 +236,9 @@ function viewTasks() {
   let all = false;
   const draw = () => {
     const list = openTasks();
-    open.replaceChildren(...(list.length ? list.map(taskRow) : [h("p", { class: "empty" }, "Nothing to do. Add a task above, or ask the main agent to add one.")]));
+    open.replaceChildren(...(list.length ? list.map((t) => taskRow(t)) : [h("p", { class: "empty" }, "Nothing to do. Add a task above, or ask the main agent to add one.")]));
     const finished = S.tasks.filter((t) => t.done).sort((a, b) => b.doneAt - a.doneAt);
-    done.replaceChildren(...(finished.length ? [h("h2", {}, `Done (${finished.length})`), ...(all ? finished : finished.slice(0, 5)).map(taskRow),
+    done.replaceChildren(...(finished.length ? [h("h2", {}, `Done (${finished.length})`), ...(all ? finished : finished.slice(0, 5)).map((t) => taskRow(t)),
       !all && finished.length > 5 ? btn("Show all", () => { all = true; draw(); }, "quiet") : ""] : []));
   };
   return (what) => ["tab", "start", "tasks"].includes(what) && draw();

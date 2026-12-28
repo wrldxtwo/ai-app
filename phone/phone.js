@@ -8,10 +8,11 @@ const TABS = [
   { id: "home", name: "Home", icon: "home", view: viewHome },
   { id: "tasks", name: "Tasks", icon: "tasks", view: viewTasks },
   { id: "day", name: "Day", icon: "calendar", view: viewDay },
+  { id: "food", name: "Food", icon: "food", view: viewFood },
   { id: "videos", name: "Videos", icon: "videos", view: viewVideos },
   { id: "spanish", name: "Spanish", icon: "spanish", view: viewSpanish },
 ];
-const draft = { ask: "", task: "" }; // what is typed but not sent yet
+const draft = { ask: "", task: "", today: "", food: "" }; // what is typed but not sent yet
 let tab = "home";
 let refresh = () => {};
 let over = null;
@@ -117,6 +118,7 @@ const begin = (was) => {
   Store.start(changed).catch(() => changed("lost"));
   Accounts.load("events");
   Accounts.load("mail");
+  Food.check();
 };
 hot?.snapshot?.(() => ({ tab, draft }));
 if (hot?.ready) hot.ready(begin);
