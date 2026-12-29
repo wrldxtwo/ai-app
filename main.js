@@ -49,7 +49,8 @@ let pushTimer = null;
 protocol.registerSchemesAsPrivileged([
   { scheme: "media", privileges: { secure: true, supportFetchAPI: true, stream: true } },
 ]);
-const APP_ID = "app.homebase.desktop"; // the same as on the shortcuts the installer makes, so they share one taskbar button
+// A test run has its own id. With the same one, Windows can list it in the Start menu in place of the installed app.
+const APP_ID = app.isPackaged ? "app.homebase.desktop" : "app.homebase.desktop.dev";
 app.setAppUserModelId(APP_ID);
 
 if (!app.requestSingleInstanceLock()) app.quit();
