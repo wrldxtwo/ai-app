@@ -46,7 +46,7 @@ test("each day starts empty, and an answer without food or a failure adds nothin
   assert.equal(food.view().eaten.length, 2);
   await assert.rejects(food.estimate({ text: " " }), /Type what you ate/);
   await assert.rejects(make({ foods: [] }).food.estimate({ image: "A" }), /No food/);
-  await assert.rejects(make({ nope: 1 }).food.estimate({ image: "A" }), /could not work out/);
+  await assert.rejects(make({ nope: 1 }).food.estimate({ image: "A" }), /could not be worked out/);
   const down = make(new Error("offline")).food;
   await assert.rejects(down.estimate({ text: "toast" }), /offline/);
   assert.deepEqual([down.view().busy, down.view().eaten.length], [false, 0]);

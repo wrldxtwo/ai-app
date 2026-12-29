@@ -71,7 +71,7 @@ function viewSettings(detail) {
   const voiceRows = (v) => section("Voice",
     v.problem && h("div", { class: "notice warn after" }, h("p", {}, v.problem)),
     row(`Listen for “${capital(v.name)}”`,
-      `The microphone stays on while Homebase runs. Speech is understood on this computer and never recorded. When you ask the main agent something, only the words go to Claude.${v.toGet ? ` Turning this on downloads ${megabytes(v.toGet)} once.` : ""}`,
+      `The microphone stays on while Homebase runs. Speech is understood on this computer and never recorded. When you ask the main agent something, only the words go to ${thinker()}.${v.toGet ? ` Turning this on downloads ${megabytes(v.toGet)} once.` : ""}`,
       check("Listen for the wake word", v.on || v.starting, (on) => call("voiceSet", { on }))),
     row("Read typed answers aloud", "It always answers out loud when you speak to it. This also reads the answers to what you type.", check("Read typed answers aloud", v.aloud, (on) => call("voiceSet", { aloud: on }))),
     row("Greet me when it opens", "Says hello and how many tasks are open. Needs listening to be on.", check("Greet me when it opens", v.greet, (on) => call("voiceSet", { greet: on }))),
@@ -107,17 +107,21 @@ function viewSettings(detail) {
   };
 
   const agentRows = () => section("Agents",
-    row("Think with", "Your own Claude Code uses your Claude plan's limits. An API key is billed by use. Either way, what the agents work on is sent to Claude.",
-      h("select", { "aria-label": "Think with", onchange: (e) => call("setBrain", e.target.value) }, [["key", "Claude API key"], ["code", "My Claude Code"]].map(([v, n]) => h("option", { value: v, selected: v === (S.settings.brain ?? "key") }, n)))),
+    row("Think with", S.settings.brain === "jarvis" ? "OpenJarvis thinks on this computer, for free. What you say stays here, except web searches. It is slower and makes more mistakes than Claude, and it can't look at pictures." : "Your own Claude Code uses your Claude plan's limits. An API key is billed by use. Either way, what the agents work on is sent to Claude. OpenJarvis is free and stays on this computer.",
+      h("select", { "aria-label": "Think with", onchange: (e) => call("setBrain", e.target.value) }, [["key", "Claude API key"], ["code", "My Claude Code"], ["jarvis", "OpenJarvis (this computer)"]].map(([v, n]) => h("option", { value: v, selected: v === (S.settings.brain ?? "key") }, n)))),
     S.settings.brain === "code" && row("Claude Code", S.code.signedIn ? "Installed and signed in on this computer." : S.code.installed ? "Installed, but not signed in. Open Claude Code, sign in there, then check again." : "Not installed on this computer. Install it from Anthropic, sign in there, then check again.",
       !S.code.installed && btn("How to install", () => call("openCodeSite")), btn("Check again", () => call("checkCode"), "quiet")),
+    S.settings.brain === "jarvis" && row("OpenJarvis", S.jarvis.starting ? "Starting. This can take a minute." : S.jarvis.ready ? "Running on this computer." : S.jarvis.installed ? (S.jarvis.problem ?? "Not running yet.") : "Not installed on this computer.",
+      S.jarvis.models.length > 1 && h("select", { "aria-label": "OpenJarvis model", onchange: (e) => call("setJarvisModel", e.target.value) }, S.jarvis.models.map((m) => h("option", { value: m, selected: m === S.jarvis.model }, m))),
+      S.jarvis.models.length === 1 && h("span", { class: "muted small" }, S.jarvis.model),
+      !S.jarvis.installed && btn("How to install", () => call("openJarvisSite")), !S.jarvis.starting && btn("Check again", () => call("checkJarvis"), "quiet")),
     S.apiKey
       ? row("Claude API key", "Saved and encrypted by Windows for your account.", confirmBtn("Remove key", "Remove the key?", () => call("forgetKey")))
       : row("Claude API key", "The agents use this to think. It is billed by use, separately from a Claude subscription. You can set a spending limit where you create the key.", btn("Get a key", () => call("openKeySite")), key, save),
-    row("Let the main agent read my accounts", "It can then answer questions about your calendar, email and social accounts. What it reads is sent to Claude. It can't send, post or change anything.",
+    row("Let the main agent read my accounts", `It can then answer questions about your calendar, email and social accounts. What it reads is sent to ${thinker()}. It can't send, post or change anything.`,
       check("Let the main agent read my accounts", S.settings.accountsConsent, (on) => call("allowAccounts", on))),
-    row("Main agent", "The one you talk to.", pick("mainModel")),
-    row("Helpers", "Research, App ideas and Money.", pick("helperModel")));
+    S.settings.brain !== "jarvis" && row("Main agent", "The one you talk to.", pick("mainModel")),
+    S.settings.brain !== "jarvis" && row("Helpers", "Research, App ideas and Money.", pick("helperModel")));
 
   const lookRows = (hud) => section("Look",
     row("Color", "Used by the ring, the orb and this panel.", h("div", { class: "swatches" }, hud.themes.map((t) =>
@@ -144,7 +148,7 @@ function viewSettings(detail) {
     const at = document.activeElement;
     if (body.contains(at) && (at === key || at === pageName || at.closest("details.skill")?.open || at.type === "range")) return;
     // Rebuilding would close an open menu, so it happens only when something shown here changed.
-    const now = JSON.stringify([{ ...S.senses, using: 0 }, S.design, S.settings, S.hud, S.hasKey, S.apiKey, S.code, S.skills, S.opensAtStartup, { ...S.voice, state: 0, heard: 0, progress: 0 }]);
+    const now = JSON.stringify([{ ...S.senses, using: 0 }, S.design, S.settings, S.hud, S.hasKey, S.apiKey, S.code, S.jarvis, S.skills, S.opensAtStartup, { ...S.voice, state: 0, heard: 0, progress: 0 }]);
     if (now === drawn) return;
     drawn = now;
     const top = $view.scrollTop;

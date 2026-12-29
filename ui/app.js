@@ -178,9 +178,12 @@ function agentStatus(agent) {
   return jobs.find((j) => j.status === "paused" || j.status === "failed") === jobs[0] && jobs[0] ? jobs[0].status : "";
 }
 
+/** Where the agents' work goes, for the notes about privacy. */
+const thinker = () => (S.settings.brain === "jarvis" ? "OpenJarvis on this computer" : "Claude");
+
 function needsKey() {
   return h("div", { class: "notice row between wrap" },
-    h("p", { class: "fill" }, S.settings.brain === "code" ? "Claude Code isn't ready yet. Settings shows what is missing." : "The agents need a Claude API key or your own Claude Code before they can work. To talk to Claude with your normal account, use the Claude tab."),
+    h("p", { class: "fill" }, S.settings.brain === "jarvis" ? (S.jarvis.starting ? "OpenJarvis is starting. This can take a minute." : "OpenJarvis isn't ready yet. Settings shows what is missing.") : S.settings.brain === "code" ? "Claude Code isn't ready yet. Settings shows what is missing." : "The agents need a Claude API key or your own Claude Code before they can work. To talk to Claude with your normal account, use the Claude tab."),
     btn("Open Claude", () => go("claude")),
     btn("Set it up", () => go("settings"), "primary"));
 }
@@ -695,7 +698,7 @@ function viewMoney() {
     }
 
     const allow = h("div", { class: "notice row between wrap" },
-      h("p", { class: "fill" }, "To answer questions, the Money helper sends your transactions to Claude. It has no web access and cannot move money. Your bank login is never included."),
+      h("p", { class: "fill" }, `To answer questions, the Money helper sends your transactions to ${thinker()}. It has no web access and cannot move money. Your bank login is never included.`),
       btn("Allow", () => call("allowMoney", true), "primary"));
     helper.replaceChildren(h("h2", {}, "Money helper"), ...(!S.hasKey ? [needsKey()] : !S.settings.moneyConsent ? [allow] : [
       h("div", { class: "row between wrap" }, btn("Check my spending", () => call("runNow", "money"), "primary", { disabled: !has }), daily("money", "Do this once a day")), jobs.el]));

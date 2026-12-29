@@ -15,6 +15,7 @@ import { GLASS_CSS, glass } from "./lib/claude-look.js";
 import { Commands, dueIn } from "./lib/commands.js";
 import { Design } from "./lib/design.js";
 import { ClaudeCode } from "./lib/claude-code.js";
+import { OpenJarvis } from "./lib/open-jarvis.js";
 import { Food } from "./lib/food.js";
 import { AgentError, explain } from "./lib/loop.js";
 import { HeldKey } from "./lib/hold.js";
@@ -40,8 +41,9 @@ let beforeFill = null; // panel bounds to go back to after filling the screen
 let stats;
 let tray = null;
 let hub, store, videos, spanish, accounts, design;
-let pack, voice, commands, senses, skills, code, food;
+let pack, voice, commands, senses, skills, code, jarvis, food;
 let codeState = { installed: false, signedIn: false };
+let jarvisState = { installed: false, ready: false, starting: false, models: [], model: null, problem: null };
 let pcNow = null; // latest reading of this computer
 let quitting = false;
 let pushTimer = null;
@@ -87,18 +89,28 @@ function setSecret(name, value) {
 }
 
 const thinksWithCode = () => hub.settings.brain === "code";
-const canThink = () => (thinksWithCode() ? codeState.signedIn : !!secret("claude"));
+const thinksHere = () => hub.settings.brain === "jarvis";
+const canThink = () => (thinksHere() ? jarvisState.ready : thinksWithCode() ? codeState.signedIn : !!secret("claude"));
 
 async function checkCode() {
   codeState = await code.status();
   pushState();
 }
 
-/** What the agents think with: the person's own Claude Code, or their API key. Both are used the same way by lib/hub.js. */
+/** Also starts OpenJarvis, which can take a minute the first time. */
+async function checkJarvis() {
+  jarvisState = { ...jarvisState, starting: true, problem: null };
+  pushState();
+  jarvisState = { ...(await jarvis.status()), starting: false };
+  pushState();
+}
+
+/** What the agents think with: OpenJarvis on this computer, the person's own Claude Code, or their API key. All are used the same way by lib/hub.js. */
 function getClient() {
+  if (thinksHere()) return jarvis;
   if (thinksWithCode()) return code;
   const apiKey = secret("claude");
-  if (!apiKey) throw new AgentError("Connect Claude first, in Settings under Agents: your own Claude Code, or an API key.");
+  if (!apiKey) throw new AgentError("Connect Claude first, in Settings under Agents: your own Claude Code, or an API key. OpenJarvis works there too.");
   return new Anthropic({ apiKey });
 }
 
@@ -122,6 +134,7 @@ function fullState() {
     hasKey: canThink(),
     apiKey: !!secret("claude"),
     code: codeState,
+    jarvis: jarvisState,
     skills: skills.list(),
     food: food.view(),
     bankLinked: !!secret("bank"),
@@ -236,10 +249,21 @@ const actions = {
 
   send: (text) => (commands.own(String(text)) ? actions.askChange(text) : hub.send(String(text))),
   setBrain: (which) => {
-    hub.settings.brain = which === "code" ? "code" : "key";
+    hub.settings.brain = ["code", "jarvis"].includes(which) ? which : "key";
     hub.changed();
+    if (thinksHere()) return checkJarvis();
+    // Lets go of the memory the model was using, unless a helper is still thinking with it.
+    if (!hub.mainAbort && !hub.live.size) jarvis.close();
     return checkCode();
   },
+  checkJarvis: () => checkJarvis(),
+  setJarvisModel: (model) => {
+    if (!jarvisState.models.includes(model)) throw new Error("That model is not on this computer.");
+    hub.settings.jarvisModel = model;
+    jarvisState = { ...jarvisState, model };
+    hub.changed();
+  },
+  openJarvisSite: () => shell.openExternal("https://open-jarvis.github.io/OpenJarvis/getting-started/install/"),
   checkCode: () => checkCode(),
   openCodeSite: () => shell.openExternal("https://code.claude.com/docs/en/setup"),
   saveSkill: (s) => skills.save(s).id,
@@ -1025,6 +1049,7 @@ function start() {
   food = new Food({ store, onChange: pushState, ask: (q) => hub.ask(q) });
   skills = new Skills({ settings: () => hub.settings, changed: () => hub.changed() });
   code = new ClaudeCode({ folder: path.join(app.getPath("userData"), "claude-code") });
+  jarvis = new OpenJarvis({ folder: path.join(app.getPath("userData"), "open-jarvis"), pick: () => hub.settings.jarvisModel });
   senses = new Senses({ settings: () => hub.settings, changed: () => hub.changed(), onChange: pushState, screen: takeScreen, camera: takePhoto });
   hub = new Hub({
     store,
@@ -1082,6 +1107,7 @@ function start() {
   protocol.handle("media", (req) => videos.respond(req));
   Menu.setApplicationMenu(null);
   if (thinksWithCode()) checkCode();
+  if (thinksHere()) checkJarvis();
   stats = new PcStats({ onSample: (s) => broadcast("stats", (pcNow = s)) });
   stats.start();
   createWindow();
@@ -1120,6 +1146,7 @@ app.on("before-quit", () => {
   stats?.stop();
   globalShortcut.unregisterAll();
   engine?.kill();
+  jarvis?.close();
   spanish?.changed();
   if (accounts) store.save("accounts", accounts.data);
   hub?.shutdown();
