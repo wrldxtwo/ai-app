@@ -17,6 +17,7 @@ import { Design } from "./lib/design.js";
 import { ClaudeCode } from "./lib/claude-code.js";
 import { OpenJarvis } from "./lib/open-jarvis.js";
 import { Food } from "./lib/food.js";
+import { Center } from "./lib/center.js";
 import { AgentError, explain } from "./lib/loop.js";
 import { HeldKey } from "./lib/hold.js";
 import { copyCard, findCards, readCard } from "./lib/offload.js";
@@ -41,7 +42,7 @@ let beforeFill = null; // panel bounds to go back to after filling the screen
 let stats;
 let tray = null;
 let hub, store, videos, spanish, accounts, design;
-let pack, voice, commands, senses, skills, code, jarvis, food;
+let pack, voice, commands, senses, skills, code, jarvis, food, center;
 let codeState = { installed: false, signedIn: false };
 let jarvisState = { installed: false, ready: false, starting: false, models: [], model: null, problem: null };
 let pcNow = null; // latest reading of this computer
@@ -138,6 +139,8 @@ function fullState() {
     jarvis: jarvisState,
     skills: skills.list(),
     food: food.view(),
+    center: center.view(),
+    moneyNow: moneyNow(),
     bankLinked: !!secret("bank"),
     accounts: accounts.view(),
     events: accounts.events(),
@@ -150,6 +153,13 @@ function fullState() {
     version: app.getVersion(),
     hud: { ...hudSettings(), mode: hudMode, openTab: win?.isVisible() ? openTab : null, themes: THEMES },
   };
+}
+
+/** This month's spending for Home, or null until a bank or a statement is there. */
+function moneyNow() {
+  if (!hub.money.transactions.length) return null;
+  const { month, spent, income } = hub.moneyView();
+  return { month, spent, income };
 }
 
 function videoFolders() {
@@ -172,6 +182,7 @@ async function syncBank() {
 }
 
 function everyMinute() {
+  center.check();
   accounts.tick();
   spanish.tick();
   hub.runDaily();
@@ -222,6 +233,8 @@ const actions = {
   },
 
   addTask: (text, due) => hub.addTask(String(text), due),
+  answerAsk: (id, said) => center.answer(id, said),
+  unanswerAsk: (id) => center.unanswer(id),
   /** From Home, where a task without a day is meant for today. */
   addForToday: (said) => {
     const now = new Date();
@@ -1048,6 +1061,13 @@ function start() {
   accounts = new Accounts({ store, secrets: { get: secret, set: setSecret }, onChange: pushState });
   design = new Design({ settings: () => hub.settings, changed: () => hub.changed(), look: hudSettings, setLook: changeHud });
   food = new Food({ store, onChange: pushState, ask: (q) => hub.ask(q) });
+  center = new Center({
+    store,
+    file: process.env.HOMEBASE_REPORT ?? path.join(app.getPath("desktop"), "Homebase reports", "report.json"),
+    addTask: (text, due) => hub.addTask(text, due),
+    removeTask: (id) => hub.removeTask(id),
+    onChange: pushState,
+  });
   skills = new Skills({ settings: () => hub.settings, changed: () => hub.changed() });
   code = new ClaudeCode({ folder: path.join(app.getPath("userData"), "claude-code") });
   jarvis = new OpenJarvis({ folder: path.join(app.getPath("userData"), "open-jarvis"), pick: () => hub.settings.jarvisModel });
@@ -1058,6 +1078,7 @@ function start() {
     senses,
     skills,
     food,
+    center,
     styles: () => ["theme.css", "style.css"].map((f) => fs.readFileSync(path.join(here, "ui", f), "utf8")).join("\n"),
     accounts,
     getClient,
@@ -1080,7 +1101,7 @@ function start() {
     generate: async (known) => (canThink() ? generateWords(getClient(), hub.settings.helperModel, known) : []),
   });
   pack = new VoicePack({ dir: path.join(app.getPath("userData"), "voices"), onChange: pushState, unpack: unpackVoice });
-  commands = new Commands({ hub, design, spanish, accounts, videos: () => videos.list(), pc: () => pcNow, show: showWindow, app: appCommand, food, skills: () => skills.list(), card: cardFound, copyCard: copyCards });
+  commands = new Commands({ hub, design, spanish, accounts, videos: () => videos.list(), pc: () => pcNow, show: showWindow, app: appCommand, food, center, skills: () => skills.list(), card: cardFound, copyCard: copyCards });
   voice = new Voice({
     worker: (m) => startEngine().postMessage(m),
     play: (a) => hud.webContents.send("audio", a),
